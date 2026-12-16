@@ -3,7 +3,7 @@ import { ReadJob } from "./ReadJob";
 import { maxCursor } from "../../utils/comparators";
 import type { HandlerRegistry } from "../../handlers/HandlerRegistry";
 import type { Process } from "../../types/domain";
-import { ReplayPaginator } from "../../utils/ReplayPaginator";
+import { ForwardPaginator } from "../../utils/ForwardPaginator";
 import { DEFAULTS } from "../../constants";
 import { SyncHooks } from "../../hooks/SyncHooks";
 import { RestClient } from "../../rest/RestClient";
@@ -11,15 +11,16 @@ import type { SyncContractLog, SyncContractLogsPage } from "../../types/mirror";
 import type { Cursor } from "../../types/domain";
 import { LogEventProcessor } from "../logs/LogEventProcessor";
 import type { StagedProcess } from "../queue/types";
-import { normalizeHederaTimestamp } from "../../utils/timestamp";
+import { compareHederaTimestamps, normalizeHederaTimestamp } from "../../utils/timestamp";
 import { associateUserCallbackOwner } from "../../utils/userCallback";
+import { hasContractLogTopicFilters } from "../../utils/topicLogWindow";
 
 type LogsQueryCfg = Extract<RuntimeQueryConfig, { type: "Multi-Contract-Logs" | "Single-Contract-Logs" }>;
-type CapturedLogItem = { log: SyncContractLog; cursor: Cursor; sourceKey: string };
+type CapturedLogItem = { log: SyncContractLog; cursor: Required<Cursor>; sourceKey: string };
 
 export class LogsReadJob extends ReadJob {
 	private queryTyped: LogsQueryCfg;
-	private readonly pagination = new ReplayPaginator<SyncContractLogsPage>();
+	private readonly pagination = new ForwardPaginator<SyncContractLogsPage>();
 
 	constructor(
 		query: LogsQueryCfg,
@@ -42,12 +43,13 @@ export class LogsReadJob extends ReadJob {
 		await this.pagination.run({
 			signal,
 			maxPages: this.maxPagesPerCycle,
-			replayEnabled: this.query.read.consistency.overlapSeconds > 0,
-			replayStart: this.replayStartTimestamp(),
-			safeHead: this.safeHeadTimestamp(),
-			fetch: (start, end) => this.fetchFirstPage(signal, start, end),
-			cursorTimestamp: () => this.cursor.timestamp,
-			advanceTo: (timestamp) => { this.cursor = maxCursor(this.cursor, { timestamp, index: 0 }); },
+			start: this.readStartTimestamp(),
+			startIndex: this.cursor.index,
+			bounded: hasContractLogTopicFilters(this.queryTyped.params.topics) ? {
+				target: this.readTargetTimestamp(),
+				advanceTo: (timestamp) => { this.cursor = maxCursor(this.cursor, { timestamp }); },
+			} : undefined,
+			fetch: (start, end, index) => this.fetchFirstPage(signal, start, end, index),
 			consume: async (page, lowerBound) => {
 				const items = page.logs;
 				await this.hooks.onReadPage?.(this.queryTyped, { kind: "logs", itemCount: items.length });
@@ -75,24 +77,32 @@ export class LogsReadJob extends ReadJob {
 				return !signal.aborted;
 			},
 		});
-		this.pruneSourceKeysBefore(this.getReplayFloor() ?? this.replayStartTimestamp());
+		const readFloor = this.getReadFloor();
+		this.pruneSourceKeysBefore(readFloor !== undefined && compareHederaTimestamps(readFloor, this.cursor.timestamp) < 0
+			? readFloor : this.cursor.timestamp);
 
 		return collected;
 	}
 
-	override getReplayFloor(): string | undefined {
-		return this.pagination.getReplayFloor();
+	override getReadFloor(): string | undefined {
+		return this.pagination.getReadFloor();
 	}
 
-	private async fetchFirstPage(signal: AbortSignal, timestampGte: string, timestampLte: string): Promise<SyncContractLogsPage | null> {
+	override hasPendingWork(): boolean {
+		return this.pagination.hasPendingWork();
+	}
+
+	private async fetchFirstPage(signal: AbortSignal, timestampGte: string, timestampLte?: string, index?: number): Promise<SyncContractLogsPage | null> {
 		if (signal.aborted) return null;
 
 		const { restProvider, network, batchSize } = this.queryTyped.read.fetch;
 		const topics = this.queryTyped.params.topics as ContractLogTopicsFilter | undefined;
-		const cursor = this.cursor;
+		// Use the window's frozen lower cursor, including on retries. A later
+		// empty-window boundary has no index inherited from an older timestamp.
+		const cursor: Cursor = { timestamp: timestampGte, ...(index === undefined ? {} : { index }) };
 
 		if (this.queryTyped.type === "Multi-Contract-Logs") {
-			if (!topics?.some((topic) => typeof topic === "string" ? topic.length > 0 : Array.isArray(topic) && topic.length > 0)) {
+			if (!hasContractLogTopicFilters(topics)) {
 				throw new Error("Multi-Contract-Logs requires at least one topic filter");
 			}
 			return this.rest.fetchGlobalLogs({
@@ -170,14 +180,14 @@ export class LogsReadJob extends ReadJob {
 		if (staged.length === 0) return true;
 
 		await this.commitPage(staged, signal);
-		// If shutdown raced the commit, replay the page. Store-level source-key
+		// If shutdown raced the commit, retry the page. Store-level source-key
 		// deduplication makes that retry safe and prevents a partial-page gap.
 		return !signal.aborted;
 	}
 
 	private logSourceKey(log: SyncContractLog): string {
 		// Mirror Node identifies a contract log by consensus timestamp and index.
-		// Excluding provider metadata keeps replay/failover deduplication stable.
+		// Excluding provider metadata keeps retry/failover deduplication stable.
 		return ["log", this.queryTyped.id, normalizeHederaTimestamp(log.timestamp), log.index].join(":");
 	}
 }

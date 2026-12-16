@@ -19,7 +19,6 @@ const query: Extract<RuntimeQueryConfig, { type: "Transactions" }> = {
 	title: "attempt test",
 	read: {
 		fetch: { network: "testnet", restProvider: "public", pollIntervalSeconds: 30, batchSize: 100, maxPagesPerCycle: 10, nextDelayMs: 0 },
-		consistency: { finalityLagSeconds: 15, overlapSeconds: 30 },
 		pauseAfterConsecutiveFailures: 3,
 		status: { name: "RUNNING" },
 	},
@@ -42,7 +41,6 @@ function freshTransactionQuery(): Extract<RuntimeQueryConfig, { type: "Transacti
 		read: {
 			...query.read,
 			fetch: { ...query.read.fetch },
-			consistency: { ...query.read.consistency },
 			status: { name: "RUNNING" },
 		},
 		contract: query.contract ? { ...query.contract } : undefined,
@@ -52,13 +50,12 @@ function freshTransactionQuery(): Extract<RuntimeQueryConfig, { type: "Transacti
 }
 
 describe("ProcessQueue attempts", () => {
-	it("produces a restart-safe checkpoint that still admits late records from the overlap window", async () => {
+	it("keeps an older queued record eligible after restarting from successful processing progress", async () => {
 		const runtimeQuery: Extract<RuntimeQueryConfig, { type: "Transactions" }> = {
 			...query,
 			read: {
 				...query.read,
 				fetch: { ...query.read.fetch },
-				consistency: { finalityLagSeconds: 0, overlapSeconds: 30 },
 				status: { name: "RUNNING" },
 			},
 			params: { ...query.params, timestamp: "0.000000000", index: 0 },
@@ -88,14 +85,13 @@ describe("ProcessQueue attempts", () => {
 		await queue.processOne(newer);
 		assert.equal(queue.length(), 1, "the late record remains queued when the newer record succeeds");
 		const persisted = queue.getProcessedCheckpoint();
-		assert.deepEqual(persisted, { timestamp: "64.999999999", index: 0 });
+		assert.deepEqual(persisted, { timestamp: "89.999999999", index: 0 });
 
 		const restartQuery: typeof runtimeQuery = {
 			...runtimeQuery,
 			read: {
 				...runtimeQuery.read,
 				fetch: { ...runtimeQuery.read.fetch },
-				consistency: { ...runtimeQuery.read.consistency },
 				status: { name: "RUNNING" },
 			},
 			params: { ...runtimeQuery.params, ...persisted },
@@ -139,7 +135,7 @@ describe("ProcessQueue attempts", () => {
 		const stillQueued = (queue as unknown as { q: ProcessRecord[] }).q.shift();
 		assert.equal(stillQueued, late);
 		await queue.processOne(stillQueued);
-		assert.deepEqual(queue.getProcessedCheckpoint(), persisted, "an older success cannot move the checkpoint backward");
+		assert.deepEqual(queue.getProcessedCheckpoint(), { timestamp: "95.000000000", index: 0 }, "finishing older queued work releases the successful high-water mark");
 		queue.dispose();
 	});
 
@@ -521,7 +517,7 @@ describe("ProcessQueue attempts", () => {
 	it("turns an escaped handler addStep callback into a no-op when the awaited handler settles", async () => {
 		const runtimeQuery: RuntimeQueryConfig = {
 			...query,
-			read: { ...query.read, fetch: { ...query.read.fetch }, consistency: { ...query.read.consistency }, status: { name: "RUNNING" } },
+			read: { ...query.read, fetch: { ...query.read.fetch }, status: { name: "RUNNING" } },
 			params: { ...query.params },
 			process: { ...query.process, holdPeriod: "none", status: { name: "RUNNING" } },
 		};
@@ -567,7 +563,7 @@ describe("ProcessQueue attempts", () => {
 	it("closes an escaped handler addStep callback after a failed attempt", async () => {
 		const runtimeQuery: RuntimeQueryConfig = {
 			...query,
-			read: { ...query.read, fetch: { ...query.read.fetch }, consistency: { ...query.read.consistency }, status: { name: "RUNNING" } },
+			read: { ...query.read, fetch: { ...query.read.fetch }, status: { name: "RUNNING" } },
 			params: { ...query.params },
 			process: { ...query.process, status: { name: "RUNNING" } },
 		};
@@ -612,7 +608,7 @@ describe("ProcessQueue attempts", () => {
 	it("expires retained successes even after fail-fast stops processing", async () => {
 		const runtimeQuery: RuntimeQueryConfig = {
 			...query,
-			read: { ...query.read, fetch: { ...query.read.fetch }, consistency: { ...query.read.consistency }, status: { name: "RUNNING" } },
+			read: { ...query.read, fetch: { ...query.read.fetch }, status: { name: "RUNNING" } },
 			params: { ...query.params },
 			process: { ...query.process, holdPeriod: "daily", status: { name: "RUNNING" } },
 		};
@@ -718,7 +714,7 @@ describe("ProcessQueue attempts", () => {
 	it("does not dequeue a process after pause settles while the queue lock is pending", async () => {
 		const runtimeQuery: RuntimeQueryConfig = {
 			...query,
-			read: { ...query.read, fetch: { ...query.read.fetch }, consistency: { ...query.read.consistency }, status: { name: "RUNNING" } },
+			read: { ...query.read, fetch: { ...query.read.fetch }, status: { name: "RUNNING" } },
 			contract: query.contract ? { ...query.contract } : undefined,
 			params: { ...query.params },
 			process: { ...query.process, status: { name: "RUNNING" } },
@@ -776,7 +772,7 @@ describe("ProcessQueue attempts", () => {
 	it("does not resolve an operator pause while an already-pausing attempt is still in flight", async () => {
 		const runtimeQuery: RuntimeQueryConfig = {
 			...query,
-			read: { ...query.read, fetch: { ...query.read.fetch }, consistency: { ...query.read.consistency }, status: { name: "RUNNING" } },
+			read: { ...query.read, fetch: { ...query.read.fetch }, status: { name: "RUNNING" } },
 			contract: query.contract ? { ...query.contract } : undefined,
 			params: { ...query.params },
 			process: { ...query.process, pauseAfterConsecutiveFailures: 1, status: { name: "RUNNING" } },
@@ -856,7 +852,7 @@ describe("ProcessQueue attempts", () => {
 	it("settles an automatic failure pause before entering a large inter-process delay", async () => {
 		const runtimeQuery: RuntimeQueryConfig = {
 			...query,
-			read: { ...query.read, fetch: { ...query.read.fetch }, consistency: { ...query.read.consistency }, status: { name: "RUNNING" } },
+			read: { ...query.read, fetch: { ...query.read.fetch }, status: { name: "RUNNING" } },
 			contract: query.contract ? { ...query.contract } : undefined,
 			params: { ...query.params },
 			process: {
@@ -912,7 +908,7 @@ describe("ProcessQueue attempts", () => {
 	it("resets process failures when resumed while a threshold pause hook is settling", async () => {
 		const runtimeQuery: RuntimeQueryConfig = {
 			...query,
-			read: { ...query.read, fetch: { ...query.read.fetch }, consistency: { ...query.read.consistency }, status: { name: "RUNNING" } },
+			read: { ...query.read, fetch: { ...query.read.fetch }, status: { name: "RUNNING" } },
 			contract: query.contract ? { ...query.contract } : undefined,
 			params: { ...query.params },
 			process: { ...query.process, pauseAfterConsecutiveFailures: 2, status: { name: "RUNNING" } },
@@ -1064,7 +1060,7 @@ describe("ProcessQueue lifecycle and snapshot safety", () => {
 	it("rejects resume when a status observer stops the queue before it settles", async () => {
 		const runtimeQuery: RuntimeQueryConfig = {
 			...query,
-			read: { ...query.read, fetch: { ...query.read.fetch }, consistency: { ...query.read.consistency }, status: { name: "RUNNING" } },
+			read: { ...query.read, fetch: { ...query.read.fetch }, status: { name: "RUNNING" } },
 			contract: query.contract ? { ...query.contract } : undefined,
 			params: { ...query.params },
 			process: { ...query.process, status: { name: "PAUSED", info: "operator" } },

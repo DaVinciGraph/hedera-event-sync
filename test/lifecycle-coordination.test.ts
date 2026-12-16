@@ -15,7 +15,7 @@ async function settled(sync: HederaEventSync) {
 const query = (id = 1): Extract<QueryConfig, { type: "Transactions" }> => ({
 	type: "Transactions", id, title: `Query ${id}`,
 	read: { fetch: { network: "testnet", restProvider: "public", pollIntervalSeconds: 1, batchSize: 10 },
-		pauseAfterConsecutiveFailures: 2, consistency: { finalityLagSeconds: 0, overlapSeconds: 0 } },
+		pauseAfterConsecutiveFailures: 2 },
 	params: { accountId: "0.0.123", timestamp: "1700000000" },
 	process: { pauseAfterConsecutiveFailures: 2, maxQueuedProcesses: 10 },
 });
@@ -208,7 +208,7 @@ test("durable checkpoint rejection preserves old queued work and permits an expl
 		assert.equal(sync.countProcesses(1, "Queued"), 1);
 		assert.equal(stopNotifications, 0); // Unannounced staging cleanup must not report false stops for the old generation.
 		const checkpoint = sync.getProcessedCheckpoint(1)!;
-		assert.equal(checkpoint.timestamp, "1700000001.123456788");
+		assert.equal(checkpoint.timestamp, "1700000001.123456789");
 		rejectPersistence = false;
 		await sync.restartQueries();
 		assert.equal(sync.getLifecycleState().generation, 2);

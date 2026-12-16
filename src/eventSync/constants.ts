@@ -6,6 +6,7 @@ export const DEFAULTS = {
 	nextPageDelayMs: 0,
 	nextProcessDelayMs: 0,
 	holdPeriod: "daily",
-	finalityLagSeconds: 15,
-	overlapSeconds: 30,
 } as const;
+
+/** Internal buffer for advancing through empty portions of bounded topic-log windows. */
+export const EMPTY_WINDOW_SAFETY_SECONDS = 2 * 60 * 60;

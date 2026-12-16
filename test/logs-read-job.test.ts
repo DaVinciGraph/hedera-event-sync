@@ -10,6 +10,7 @@ import { HookBase } from "../src/eventSync/hooks/HookBase";
 import type { RuntimeQueryConfig } from "../src/eventSync/types/config";
 import type { Process } from "../src/eventSync/types/domain";
 import type { SyncContractLog, SyncContractLogsPage } from "../src/eventSync/types/mirror";
+import { ProcessStore } from "../src/eventSync/core/queue/ProcessStore";
 
 const abi = [{ type: "event", name: "Ping", anonymous: false, inputs: [] }] as const satisfies Abi;
 const canonicalAddress = `0x${"1".repeat(40)}`;
@@ -21,7 +22,6 @@ function query(): Extract<RuntimeQueryConfig, { type: "Single-Contract-Logs" }> 
 		title: "log ingestion",
 		read: {
 			fetch: { network: "testnet", restProvider: "public", pollIntervalSeconds: 30, batchSize: 100, maxPagesPerCycle: 10, nextDelayMs: 0 },
-			consistency: { finalityLagSeconds: 0, overlapSeconds: 0 },
 			pauseAfterConsecutiveFailures: 3,
 			status: { name: "RUNNING" },
 		},
@@ -60,6 +60,44 @@ class ExposedLogsReadJob extends LogsReadJob {
 }
 
 describe("log page ingestion", () => {
+	it("retains exact initial indices and deduplicates inclusive same-timestamp page boundaries", async () => {
+		const config = query();
+		config.params.index = 1;
+		config.read.fetch.maxPagesPerCycle = 1;
+		const second = page([log("1.000000000", 2), log("1.000000000", 3)]);
+		const first = page([log("1.000000000", 0), log("1.000000000", 1), log("1.000000000", 2)]);
+		first.syncWindowEnd = "1.000000000";
+		first.next = Object.assign(async () => second, { url: () => "next-page" });
+		class BoundedJob extends ExposedLogsReadJob {
+			protected override readTargetTimestamp() { return "1.000000000"; }
+		}
+		const registry = new HandlerRegistry();
+		registry.registerLog("Ping", { normalize: () => ({}), handle() {} });
+		const store = new ProcessStore();
+		const committed: number[] = [];
+		let initialFetches = 0;
+		const job = new BoundedJob(config,
+			{ client: {} as HederaRestClient, fetchContractLogs: async () => { initialFetches++; return first; } } as never,
+			registry,
+			async (items) => {
+				const created = store.createProcesses(items.map((item) => item.process));
+				committed.push(...created.map((item) => item.pointerIDX));
+				for (const item of created) store.delete(item.id);
+				return created;
+			},
+			(floor) => store.pruneSourceKeysBefore(config.id, floor), () => 0, 100, new HookBase());
+
+		await job.runCycle(new AbortController().signal);
+		assert.deepEqual(job.getCursor(), { timestamp: "1.000000000", index: 2 });
+		assert.equal(job.getReadFloor(), "1.000000000");
+		await job.runCycle(new AbortController().signal);
+		assert.equal(initialFetches, 1);
+		assert.deepEqual(committed, [2, 3]);
+		assert.deepEqual(job.getCursor(), { timestamp: "1.000000000", index: 3 });
+		assert.equal(job.getReadFloor(), undefined);
+		assert.equal(job.hasPendingWork(), false);
+	});
+
 	it("uses contract.address for single-contract Mirror Node requests", async () => {
 		const config = query();
 		let requestedAddress: string | undefined;

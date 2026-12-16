@@ -1,8 +1,8 @@
 # Instance lifecycle and query sources
 
-[README](../README.md) · [API reference](reference.md) · [Migration from 1.x](migration-v2.md)
+[README](../README.md) · [API reference](reference.md) · [Migration from 2.x](migration-v3.md) · [Migration from 1.x](migration-v2.md)
 
-Version 2 has one authoritative configuration interface: `querySource`. It returns the complete intended catalog, synchronously or asynchronously. The engine coordinates readers, processing, checkpoints, and replacement; your application owns configuration storage, authorization, persistence, and transports.
+The engine has one authoritative configuration interface: `querySource`. It returns the complete intended catalog, synchronously or asynchronously. The engine coordinates readers, processing, checkpoints, and replacement; your application owns configuration storage, authorization, persistence, and transports.
 
 ## Lifecycle operations
 
@@ -161,7 +161,7 @@ Query IDs identify a stable logical source, not a row position. Never generate t
 
 The package cannot determine the meaning of changed application functions or business handlers. Changes to admission predicates, ABI meaning, or business semantics may require a new identity and deliberate backfill even if configuration validation accepts them. Coordinate those changes in the application.
 
-For an existing logical ID, replacement uses the final processed checkpoint from its current runtime. A stale or advanced cursor returned by the loader cannot override it. To perform an intentional backfill, introduce a new logical ID with the desired checkpoint and remove the prior ID in the same catalog replacement. Do not run both against non-idempotent effects.
+For an existing logical ID, replacement uses the final processed checkpoint from its current runtime, preserving an absent log index. A stale or advanced cursor returned by the loader cannot override it. To perform an intentional backfill, introduce a new logical ID with the desired checkpoint and remove the prior ID in the same catalog replacement. Do not run both against non-idempotent effects.
 
 New IDs use their supplied `params.timestamp`/`params.index` and optional `initialState`:
 
@@ -172,7 +172,7 @@ const initialState = {
 } as const;
 ```
 
-Omitted sides start independently `RUNNING`, subject to the instance's global holds. Existing IDs retain their independent pause ownership and failure counters; terminal failed/stopped sides become independent pauses that need an explicit per-side resume after repair. Changing `initialState` in a loader is not a way to override live controls. An omitted ID is removed after old work settles and persistence succeeds. Returning `[]` is intentional removal of the entire catalog. Configuration reload replaces the whole generation, including unchanged queries, and clears per-runtime in-memory history.
+Omitted sides start independently `RUNNING`, subject to the instance's global holds. Existing IDs retain their pause ownership and failure counters; see [error recovery](reference.md#error-channels-and-recovery) for terminal failed/stopped sides and backpressure. Changing `initialState` in a loader is not a way to override live controls. An omitted ID is removed after old work settles and persistence succeeds. Returning `[]` is intentional removal of the entire catalog. Configuration reload replaces the whole generation, including unchanged queries, and clears per-runtime in-memory history.
 
 ## Persistence before replacement
 
@@ -180,7 +180,7 @@ Omitted sides start independently `RUNNING`, subject to the instance's global ho
 
 Applications that require durable replacement must supply this callback and confirm writes before it resolves. Use a transaction when all checkpoints/configuration metadata must commit together, and throw when the outcome cannot be confirmed. Be replay-safe: a timeout can occur after an external database committed, and a later retry may repeat the callback. Give database operations their own deadlines and honor the supplied signal where supported. Swallowing persistence failures opts out of the guarantee.
 
-Without `beforeReplace`, in-process restart still carries safe checkpoints but the package makes no durability promise across process termination. Keep ordinary `onProcessedCheckpoint` storage for ongoing progress; this final boundary does not replace it. Neither boundary is an atomic transaction with arbitrary handler side effects. Idempotent handlers remain required for replay after crashes, overlap, and replacement.
+Without `beforeReplace`, in-process restart still carries safe checkpoints but the package makes no durability promise across process termination. Keep ordinary `onProcessedCheckpoint` storage for ongoing progress; this final boundary does not replace it. Neither boundary is an atomic transaction with arbitrary handler side effects. Idempotent handlers remain required for retries and replay after crashes or replacement.
 
 ## Failure and timeout recovery
 

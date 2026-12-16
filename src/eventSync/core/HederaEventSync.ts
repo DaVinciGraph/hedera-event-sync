@@ -15,7 +15,6 @@ import { snapshotValue } from "../utils/snapshot";
 import { assertOutsideUserCallback, runInUserCallback } from "../utils/userCallback";
 import { errorDetails } from "../utils/error";
 import { LifecycleBusyError, LifecycleTimeoutError } from "../errors";
-import { hasContractLogTopicFilters, topicLogOverlapCanAdvance } from "../utils/topicLogWindow";
 import type { AbiEvent } from "abitype";
 import { AbiEvent as OxAbiEvent } from "ox";
 import { toEventSelector } from "viem";
@@ -118,7 +117,7 @@ export type HederaEventSyncOptions = {
 	failureRecovery?: FailureRecoveryOptions;
 	/** Query defaults used when the corresponding query-level value is absent. */
 	defaults?: {
-		/** Base delay between completed read cycles; runtime jitter is applied. Defaults to 30 seconds. */
+		/** Base polling delay after catch-up; runtime jitter is applied. Defaults to 30 seconds. */
 		pollIntervalSeconds?: number;
 		/** Requested Mirror Node page size. Defaults to 100. */
 		batchSize?: number;
@@ -126,10 +125,6 @@ export type HederaEventSyncOptions = {
 		maxPagesPerCycle?: number;
 		/** Hard queued-and-active process capacity per query. Defaults to 10,000. */
 		maxQueuedProcessesPerQuery?: number;
-		/** Upper timestamp bound kept behind the local clock. Defaults to 15 seconds. */
-		finalityLagSeconds?: number;
-		/** History horizon re-read for late-indexed records. Defaults to 30 seconds. */
-		overlapSeconds?: number;
 		/** Emits concise REST-facade request diagnostics. Defaults to false. */
 		debugRestClient?: boolean;
 	};
@@ -140,8 +135,6 @@ type ResolvedDefaults = {
 	batchSize: number;
 	maxPagesPerCycle: number;
 	maxQueuedProcessesPerQuery: number;
-	finalityLagSeconds: number;
-	overlapSeconds: number;
 };
 
 type QueryLifecyclePhase = "pauseRead" | "resumeRead" | "pauseProcessing" | "resumeProcessing";
@@ -213,8 +206,6 @@ export class HederaEventSync {
 			batchSize: opts.defaults?.batchSize ?? DEFAULTS.batchSize,
 			maxPagesPerCycle: opts.defaults?.maxPagesPerCycle ?? DEFAULTS.maxPagesPerCycle,
 			maxQueuedProcessesPerQuery: opts.defaults?.maxQueuedProcessesPerQuery ?? DEFAULTS.maxQueuedProcessesPerQuery,
-			finalityLagSeconds: opts.defaults?.finalityLagSeconds ?? DEFAULTS.finalityLagSeconds,
-			overlapSeconds: opts.defaults?.overlapSeconds ?? DEFAULTS.overlapSeconds,
 		};
 		this.rest = new RestClient(opts.restClient, { debug: opts?.defaults?.debugRestClient || false });
 	}
@@ -582,7 +573,7 @@ export class HederaEventSync {
 		return this.queries.get(queryId)?.getLastReadCycle();
 	}
 
-	/** Returns the monotonic, overlap-aware cursor safe to persist for restart. */
+	/** Returns the monotonic processed cursor safe to persist for restart. */
 	getProcessedCheckpoint(queryId: number): ProcessedCheckpoint | undefined {
 		return this.queries.get(queryId)?.getProcessedCheckpoint();
 	}
@@ -694,10 +685,6 @@ export class HederaEventSync {
 					maxPagesPerCycle: cloned.read.fetch.maxPagesPerCycle ?? this.defaults.maxPagesPerCycle,
 					nextDelayMs: cloned.read.fetch.nextDelayMs ?? DEFAULTS.nextPageDelayMs,
 				},
-				consistency: {
-					finalityLagSeconds: cloned.read.consistency?.finalityLagSeconds ?? this.defaults.finalityLagSeconds,
-					overlapSeconds: cloned.read.consistency?.overlapSeconds ?? this.defaults.overlapSeconds,
-				},
 				status: { name: "RUNNING" },
 			},
 			process: {
@@ -713,7 +700,7 @@ export class HederaEventSync {
 			return {
 				...common,
 				contract: { ...(cloned.contract ?? {}), address: cloned.contract?.address ?? "" },
-				params: { ...cloned.params, index: cloned.params.index ?? 0 },
+				params: { ...cloned.params },
 				process: { ...common.process, skipEventNames: cloned.process.skipEventNames ?? [] },
 			} as RuntimeQueryConfig;
 		}
@@ -735,7 +722,7 @@ export class HederaEventSync {
 		}
 		return {
 			...common,
-			params: { ...cloned.params, index: cloned.params.index ?? 0 },
+			params: { ...cloned.params },
 			process: { ...common.process, skipEventNames: cloned.process.skipEventNames ?? [] },
 		} as RuntimeQueryConfig;
 	}
@@ -745,8 +732,6 @@ export class HederaEventSync {
 		this.assertPositiveInteger("defaults.batchSize", this.defaults.batchSize);
 		this.assertPositiveInteger("defaults.maxPagesPerCycle", this.defaults.maxPagesPerCycle);
 		this.assertPositiveInteger("defaults.maxQueuedProcessesPerQuery", this.defaults.maxQueuedProcessesPerQuery);
-		this.assertFinite("defaults.finalityLagSeconds", this.defaults.finalityLagSeconds, 0);
-		this.assertFinite("defaults.overlapSeconds", this.defaults.overlapSeconds, 0);
 	}
 
 	private validate(cfg: RuntimeQueryConfig): void {
@@ -759,8 +744,6 @@ export class HederaEventSync {
 		this.assertPositiveInteger(`Query ${cfg.id} batchSize`, cfg.read.fetch.batchSize);
 		this.assertPositiveInteger(`Query ${cfg.id} maxPagesPerCycle`, cfg.read.fetch.maxPagesPerCycle);
 		this.assertFinite(`Query ${cfg.id} read.nextDelayMs`, cfg.read.fetch.nextDelayMs, 0);
-		this.assertFinite(`Query ${cfg.id} finalityLagSeconds`, cfg.read.consistency.finalityLagSeconds, 0);
-		this.assertFinite(`Query ${cfg.id} overlapSeconds`, cfg.read.consistency.overlapSeconds, 0);
 		this.assertPositiveInteger(`Query ${cfg.id} read.pauseAfterConsecutiveFailures`, cfg.read.pauseAfterConsecutiveFailures);
 		this.assertPositiveInteger(`Query ${cfg.id} process.pauseAfterConsecutiveFailures`, cfg.process.pauseAfterConsecutiveFailures);
 		this.assertPositiveInteger(`Query ${cfg.id} process.maxQueuedProcesses`, cfg.process.maxQueuedProcesses);
@@ -780,14 +763,10 @@ export class HederaEventSync {
 		}
 
 		if (cfg.type !== "Transactions") {
-			const index = cfg.params.index ?? 0;
-			if (!Number.isSafeInteger(index) || index < 0) throw new Error(`Query ${cfg.id} invalid: index must be a non-negative safe integer`);
+			const index = cfg.params.index;
+			if (index !== undefined && (!Number.isSafeInteger(index) || index < 0)) throw new Error(`Query ${cfg.id} invalid: index must be a non-negative safe integer`);
 			this.validateTopics(cfg.id, cfg.params.topics, cfg.type === "Multi-Contract-Logs");
 			this.validateAbi(cfg.id, cfg.abi);
-			const topicFiltered = cfg.type === "Multi-Contract-Logs" || hasContractLogTopicFilters(cfg.params.topics);
-			if (topicFiltered && !topicLogOverlapCanAdvance(cfg.read.consistency.overlapSeconds)) {
-				throw new Error(`Query ${cfg.id} invalid: overlapSeconds must be shorter than the usable seven-day topic-query window`);
-			}
 			this.validateStringArray(cfg.id, "skipEventNames", cfg.process.skipEventNames);
 		}
 
@@ -1032,7 +1011,13 @@ export class HederaEventSync {
 			for (const config of candidate) {
 				const resolved = snapshotValue(config);
 				const old = this.queries.get(config.id);
-				if (old) Object.assign(resolved.params, old.getProcessedCheckpoint());
+				if (old) {
+					const checkpoint = old.getProcessedCheckpoint();
+					Object.assign(resolved.params, checkpoint);
+					// An inclusive checkpoint must replace an old configured index,
+					// rather than inheriting it at the checkpoint's new timestamp.
+					if (resolved.type !== "Transactions" && checkpoint.index === undefined) delete resolved.params.index;
+				}
 				const runtime = new QueryRuntime(resolved, this.rest, this._registry, this.hooks, this.callbackOwner, this.failureRecoveryDelayMs);
 				runtime.setLifecycleHold(true);
 				if (old) runtime.restoreControlState(old.getControlState());

@@ -11,7 +11,6 @@ function query(transactionType?: TransactionTypes, id = 1): TransactionQuery {
 		read: {
 			fetch: { network: "testnet", restProvider: "public", pollIntervalSeconds: 1, batchSize: 10 },
 			pauseAfterConsecutiveFailures: 2,
-			consistency: { finalityLagSeconds: 0, overlapSeconds: 0 },
 		},
 		params: { accountId: "0.0.123", timestamp: "1700000000.123456789", index: 2,
 			...(transactionType === undefined ? {} : { transactionType }) },
@@ -170,7 +169,7 @@ describe("transaction type query configuration", () => {
 			await checkpointReached;
 			await sync.pauseAll();
 			const checkpoint = sync.getProcessedCheckpoint(1)!;
-			assert.equal(checkpoint.timestamp, "1700000001.123456788");
+			assert.equal(checkpoint.timestamp, "1700000001.123456789");
 			assert.equal(input.params.transactionType, " CONTRACTCALL ");
 			input.params.transactionType = "TOKENMINT";
 			await sync.restartQueries();

@@ -34,7 +34,7 @@ export class QueryRuntime {
 		private readonly callbackOwner?: object,
 		failureRecoveryDelayMs?: number
 	) {
-		this.queue = new ProcessQueue(query, registry, this.store, this.hooks, this.rest, callbackOwner, () => this.readJob?.getReplayFloor(), failureRecoveryDelayMs);
+		this.queue = new ProcessQueue(query, registry, this.store, this.hooks, this.rest, callbackOwner, () => this.readJob?.getReadFloor(), failureRecoveryDelayMs);
 
 		const commitPage = (items: readonly StagedProcess[], signal: AbortSignal) => this.commitPage(items, signal);
 		const pruneSourceKeysBefore = (timestamp: string) => this.store.pruneSourceKeysBefore(this.query.id, timestamp);
@@ -111,7 +111,7 @@ export class QueryRuntime {
 		await Promise.all([this.readJob.flushHooks(), this.queue.flushHooks()]);
 
 		// Dispose timers/queues and drop stored processes
-		// Capture before disposal: queued records and unfinished replay windows
+		// Capture before disposal: queued records and unfinished read windows
 		// still constrain the safe restart boundary even after loops have stopped.
 		this.stoppedCheckpoint = this.queue.getProcessedCheckpoint();
 		this.queue.dispose();

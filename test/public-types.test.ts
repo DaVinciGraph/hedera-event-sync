@@ -39,6 +39,16 @@ const hookFailurePolicy: HookFailurePolicy = "pause";
 const topics: ContractLogTopicsFilter = [undefined, ["0x2", "0x22"] as const, "0x3"];
 const abi = [{ type: "event", name: "Ping", anonymous: false, inputs: [] }] as const satisfies Abi;
 
+type ReaderDefaults = NonNullable<Parameters<typeof HederaEventSync.create>[0]["defaults"]>;
+const readerDefaults: ReaderDefaults = { pollIntervalSeconds: 30 };
+// @ts-expect-error The empty-window safety margin is internal, with no query override.
+const removedQueryConsistency: Partial<QueryConfig["read"]> = { consistency: { finalityLagSeconds: 0 } };
+// @ts-expect-error The internal safety margin is no longer an engine option.
+const removedDefaultFinality: ReaderDefaults = { finalityLagSeconds: 30 };
+// @ts-expect-error Forward readers no longer accept a history-overlap engine default.
+const removedDefaultOverlap: ReaderDefaults = { overlapSeconds: 30 };
+void readerDefaults; void removedQueryConsistency; void removedDefaultFinality; void removedDefaultOverlap;
+
 const handler: LogHandler<number> = {
 	async normalize() {
 		return 1;

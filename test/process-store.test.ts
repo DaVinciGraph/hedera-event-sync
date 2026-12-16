@@ -37,7 +37,7 @@ describe("ProcessStore source idempotency", () => {
 		assert.equal(store.countByQuery(1), 3);
 	});
 
-	it("retains dedupe keys after process deletion until the overlap floor passes", () => {
+	it("retains dedupe keys after process deletion until the reader's retention floor passes", () => {
 		const store = new ProcessStore();
 		const [created] = store.createProcesses([process("log:1:a", "10.000000000")]);
 		store.delete(created.id);

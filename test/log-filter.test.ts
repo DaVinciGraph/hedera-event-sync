@@ -57,7 +57,6 @@ function query(logFilter?: MultiContractLogsParams["logFilter"]): Extract<Runtim
 		params: { topics: [transferTopic], ...initialCursor, logFilter },
 		read: {
 			fetch: { network: "testnet", restProvider: "public", pollIntervalSeconds: 30, batchSize: 100, maxPagesPerCycle: 1, nextDelayMs: 0 },
-			consistency: { finalityLagSeconds: 0, overlapSeconds: 0 },
 			pauseAfterConsecutiveFailures: 3, status: { name: "RUNNING" },
 		},
 		process: { pauseAfterConsecutiveFailures: 3, maxQueuedProcesses: 100, holdPeriod: "none", nextDelayMs: 0, skipEventNames: [], status: { name: "RUNNING" } },
@@ -205,10 +204,10 @@ describe("predecode log filters", () => {
 			assert.deepEqual(handled, []);
 			await processNext();
 			assert.deepEqual(handled, ["2.000000000"]);
-			// Checkpoints retain the nanosecond before the successful boundary so
-			// a restart can replay every index at that timestamp.
-			assert.deepEqual(instance.getProcessedCheckpoint(), { timestamp: "1.999999999", index: 0 });
-			assert.deepEqual(notifications, [{ timestamp: "1.999999999", index: 0 }]);
+			// Only the accepted, successful record contributes durable progress;
+			// the later rejected log advances the read cursor alone.
+			assert.deepEqual(instance.getProcessedCheckpoint(), { timestamp: "2.000000000", index: 1 });
+			assert.deepEqual(notifications, [{ timestamp: "2.000000000", index: 1 }]);
 		} finally { await instance.stop(); }
 	});
 

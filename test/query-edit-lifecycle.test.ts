@@ -5,7 +5,7 @@ import { HederaEventSync, type QueryConfig, type QueryStartState, type Processed
 
 const query = (id = 101): QueryConfig => ({
 	type: "Transactions", id, title: "Editable query",
-	read: { fetch: { network: "testnet", restProvider: "public", batchSize: 10, pollIntervalSeconds: 1 }, pauseAfterConsecutiveFailures: 2, consistency: { finalityLagSeconds: 0, overlapSeconds: 0 } },
+	read: { fetch: { network: "testnet", restProvider: "public", batchSize: 10, pollIntervalSeconds: 1 }, pauseAfterConsecutiveFailures: 2 },
 	params: { accountId: "0.0.123", timestamp: "1700000000.123456789", index: 2 },
 	process: { pauseAfterConsecutiveFailures: 2, maxQueuedProcesses: 10 },
 });
@@ -91,7 +91,7 @@ test("reload persists the checkpoint after active handler and checkpoint hooks s
 		releaseHook();
 		await removing;
 		const checkpoint = finalCheckpoint;
-		assert.equal(checkpoint?.timestamp, "1700000001.123456788");
+		assert.equal(checkpoint?.timestamp, "1700000001.123456789");
 		assert.equal(sync.getQuery(101), undefined);
 		assert.ok(checkpoint!.timestamp < transactions[1].consensus_timestamp);
 	} finally { releaseHandler(); releaseHook(); await sync.shutdown(); }

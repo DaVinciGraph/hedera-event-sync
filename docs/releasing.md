@@ -1,109 +1,97 @@
-# Release checklist
+# Release 3.0.0
 
-[Back to the README](../README.md) · [API reference](reference.md) · [Changelog](../CHANGELOG.md)
+[README](../README.md) · [Changelog](../CHANGELOG.md) · [Release notes](releases/v3.0.0.md)
 
-This checklist covers preparation and verification of the **2.1.0** npm archive. Publishing, pushing, and tagging are separate release actions.
+Push the release commit and tag to GitHub first, then publish that source to npm. This keeps the package associated with an available source revision. The optional GitHub Release announcement comes after npm publication.
 
-## Prepare the release
+## Prepare and verify
 
-- Confirm `package.json` and the root package metadata in `package-lock.json` agree on `2.1.0`.
-- Review the [changelog](../CHANGELOG.md), public declarations, and [query-list filtering contract](reference.md#query-list-filtering). Verify omitted/`undefined` filters, exact contract types and unspecified (`null`) types, single and readonly-array statuses (including empty arrays), trimmed case-insensitive literal search over every supported field, and invalid operational-filter inputs. Combine these with network/query kind in all order modes; check filtered counts, empty results, and page reclamping.
-- Verify query-list status matching agrees with returned effective statuses during read-only, processing-only, and both-side global holds, including active work settling through `PAUSING`. Preserve independently paused/failed sides; failure-threshold pauses must match `PAUSED`, not `FAILED`. Confirm filtering performs no loader or Mirror Node calls and leaves synchronization behavior unchanged.
-- Preserve the optional pre-decode `params.logFilter` behavior and its tests: `false` ignores a log, `true` continues strict decoding, and a thrown error retries the page.
-- Verify optional transaction `params.transactionType`: omitted/`undefined` values send no type filter, an explicit value reaches the Mirror Node request, and account/timestamp/result filters remain independent with the existing success default. Cover whitespace trimming, case preservation, future/provider string names, invalid shapes/blank strings, restart/reload source identity (including adding/removing the filter), and unchanged local skip/missing-handler behavior. Check built consumer declarations accept scalar names and reject non-string values.
-- Review the [v2 migration guide](migration-v2.md) and [lifecycle guide](lifecycle.md). Confirm `querySource` is required in JavaScript and declarations, `create` does not load/start work, and public add/update/remove methods are absent.
-- Verify loader failure/invalid-catalog preflight, duplicate IDs, source identity protection, static/dynamic/empty catalogs, independent global/per-query holds, processed-checkpoint carry-forward, persistence rejection, and blocked callbacks/timeouts with no overlapping generations.
-- Verify sparse loader arrays and explicit `undefined` entries reject during preflight on startup and reload, preserving existing global holds, catalog, queues, and checkpoints. Confirm a valid retry and intentional empty catalog still work.
-- Verify guarded `create()` calls made before and after a shutdown deadline wait for the underlying work, share one replacement after disposal, and receive the retained instance only after an aborted shutdown settles. Check that `CompositeHooks.onFailure` contains both synchronous throws and delayed promise rejections without waiting for a callback that never settles.
-- Verify `pauseAll`/`resumeAll` scopes (`"read"`, `"process"`, and default/explicit `"both"`), independent hold composition, read-only cancellation with queue draining, processing-only settlement with continued ingestion/backpressure, and both gates installed before waiting. Check scoped hold restoration across successful restart/reload, inheritance by new queries, and the both-side recovery hold plus all-scope partial-replacement resume guard on failure.
-- Check `globalReadPaused`, `globalProcessPaused`, `maintenanceHeld`, and active pause/resume `operation.scope`; `globalPaused` must be true only when both effective global holds are active. Consumer declarations must export `GlobalPauseScope` and `GlobalPauseOptions` and reject invalid scopes.
-- Verify side-effect-free `validateQuery`, new-query `initialState` without transient reads/handlers, pause/failure counter preservation, and final checkpoint persistence. Include query-edit lifecycle, coordinator, and built consumer declaration tests.
-- Keep the original coverage gates; do not lower thresholds for the new coordination paths.
-- Review the working diff and ensure the npm `files` allowlist includes `dist`, `docs`, `README.md`, `CHANGELOG.md`, and `LICENSE`.
+Version `3.0.0` must match in `package.json` and both root version fields of `package-lock.json`. This is a major release because public consistency settings were removed and log cursor indexes became optional. Review the [migration guide](migration-v3.md) and the working diff before committing.
 
-- Verify opt-in automatic failure recovery: one-hour default, independent stages, repeated failure budgets, intact FIFO and checkpoints, manual takeover during active work, global/maintenance deferral, retained deadlines on replacement, removal, shutdown, and no recovery of hook-policy or terminal failures. Confirm status snapshots detach `failureRecovery.retryAt` and public declarations export `FailureRecoveryOptions`.
-
-## Run the package gates
-
-Run from the repository root with the lockfile's dependencies installed (`npm ci` for a fresh checkout):
+From the package root, with dependencies installed:
 
 ```powershell
 npm run prepack
+npm run test:e2e
 ```
 
-The `prepack` script runs these gates in order and stops on failure:
+`prepack` runs source/test type checks, the full test suite with coverage thresholds, the build, and runtime/declaration checks against the built package. The separate `test:e2e` uses the public Mirror Node. Preserve the existing coverage thresholds.
 
-1. `npm run typecheck`: source and test TypeScript checks.
-2. `npm run test:coverage`: automated tests with coverage thresholds of 80% lines/statements, 75% functions, and 65% branches.
-3. `npm run build`: rebuild the distributable JavaScript and declarations.
-4. `npm run test:package`: runtime export smoke and consumer declaration checks against the built package.
+Verify same-timestamp continuation, omitted initial indexes, empty-window boundaries, catch-up across gaps, retry/cancellation, checkpoint persistence, and lifecycle replacement. Documentation must distinguish routine forward polling from retry/restart replay and apply the two-hour empty-window margin only to topic-filtered log queries.
 
-Record the successful command and results for the exact release tree. The public-Mirror `test:e2e` script is a separate integration check and is not included in `prepack`.
+## Inspect an archive
 
-## Pack and inspect locally
-
-After a successful `prepack`, use a temporary directory for the archive. `--ignore-scripts` avoids repeating those already completed gates; rerun the gates first if the source, tests, dependencies, or package metadata change. Repack after any documentation change as well: the archive includes the Markdown files, so an earlier tarball does not contain later corrections.
+After the checks pass, pack locally without repeating them:
 
 ```powershell
-$repoDir = (Get-Location).Path
-$releaseDir = Join-Path ([System.IO.Path]::GetTempPath()) ("hedera-event-sync-2.1.0-" + [guid]::NewGuid().ToString("N"))
+$releaseDir = Join-Path $env:TEMP ("hedera-event-sync-3.0.0-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $releaseDir | Out-Null
 $packJson = npm pack --ignore-scripts --json --pack-destination $releaseDir
 if ($LASTEXITCODE -ne 0) { throw "npm pack failed" }
 $packJson | Set-Content -LiteralPath (Join-Path $releaseDir 'pack.json')
 $pack = @($packJson | ConvertFrom-Json)[0]
 $tarball = Join-Path $releaseDir $pack.filename
-$pack | Select-Object name, version, filename, size, unpackedSize, shasum, integrity
+$pack | Select-Object name, version, filename, size, shasum, integrity
 $pack.files | Select-Object path, size
-tar -tzf $tarball
-tar -xOf $tarball package/package.json
 ```
 
-Verify the archive identifies `@davincigraph/hedera-event-sync@2.1.0`, includes each documented export and its `.d.ts` file under `dist`, and contains the README, license, changelog, and documentation. Inspect the archive's declarations for the required `querySource`, lifecycle types (including `GlobalPauseScope`, `GlobalPauseOptions`, effective per-side holds, and optional operation scope), `beforeReplace`, and `initialState`, plus the `readStatus`, `processStatus`, and `search` query-list options, optional transaction `params.transactionType`, and retained `contractType` and `logFilter` APIs. Confirm removed mutation methods are absent. Review the complete file list for unintended credentials, local configuration, temporary artifacts, or unrelated files. Keep the archive and the `pack.json` integrity metadata with the local validation results.
+Check that every exported JavaScript/declaration file is included, along with the README, license, changelog, migration guide, and release notes. Temporary files, credentials, tests, and `node_modules` must not be included. Repack after any source, metadata, or documentation change.
 
-## Smoke-test an installed archive
+For an installed-package check, install this archive into a separate temporary npm project. Copy `test/package-smoke.mjs` and `test/package-types.mts` there and install TypeScript `5.4.5` plus `@types/node@18`. Run the runtime fixture with the current Node version and Node `18.20.8`, then check the type fixture with `--strict --exactOptionalPropertyTypes --target ES2022 --module NodeNext --moduleResolution NodeNext --types node --noEmit`. Keep the archive integrity and check results locally.
 
-Install the tarball in a separate temporary consumer directory so imports resolve to the packed files. The following reuses the repository's runtime and declaration smoke fixtures; it does not link the repository into the consumer. Dependency installation may require registry access.
+## Commit and push with GitHub Desktop
+
+1. Select the `hedera-event-sync` repository and `main` branch. Use **Fetch origin** to check for remote changes; reconcile and revalidate any changes before releasing.
+2. Include the complete release diff, including `ForwardPaginator.ts`, the new tests, updated manifests, migration guide, and release notes. The deleted replay paginator and its tests belong to this change too. `dist`, `.tmp`, coverage, and tarballs are ignored.
+3. Use this Summary:
+
+   ```text
+   feat!: introduce forward-only synchronization in v3.0.0
+   ```
+
+   Use this Description:
+
+   ```text
+   Replace recurring overlap sweeps with forward pagination and drain pending pages and historical windows before returning to polling.
+
+   Resume log requests after the accepted timestamp/index pair, preserving absent indexes for inclusive boundaries. Apply an internal two-hour empty-window margin only to topic-filtered queries; keep unfiltered single-contract logs and transactions open-ended.
+
+   Update regression tests, documentation, migration guidance, and package metadata for 3.0.0.
+
+   BREAKING CHANGE: remove overlap/finality options and ReadConsistency; log cursor indexes are optional and checkpoint storage must preserve absence.
+   ```
+
+4. Click **Commit to main**. In **History**, right-click the release commit, choose **Create Tag**, and enter `v3.0.0`.
+5. Click **Push origin**. Confirm the commit and `v3.0.0` tag are visible on GitHub before publishing to npm.
+
+## Publish to npm
+
+From this package's directory, first check the working tree and account:
 
 ```powershell
-$consumerDir = Join-Path $releaseDir 'consumer'
-New-Item -ItemType Directory -Path $consumerDir | Out-Null
-Copy-Item -LiteralPath (Join-Path $repoDir 'test/package-smoke.mjs') -Destination $consumerDir
-Copy-Item -LiteralPath (Join-Path $repoDir 'test/package-types.mts') -Destination $consumerDir
-Push-Location $consumerDir
-try {
-  npm init -y
-  if ($LASTEXITCODE -ne 0) { throw "Consumer initialization failed" }
-  npm install --ignore-scripts $tarball
-  if ($LASTEXITCODE -ne 0) { throw "Tarball installation failed" }
-  npm install --ignore-scripts --save-dev typescript@5.4.5 @types/node@18
-  if ($LASTEXITCODE -ne 0) { throw "Consumer typecheck dependencies failed" }
-  node .\package-smoke.mjs
-  if ($LASTEXITCODE -ne 0) { throw "Consumer runtime smoke failed" }
-  npm exec --yes --package=node@18.20.8 -- node .\package-smoke.mjs
-  if ($LASTEXITCODE -ne 0) { throw "Node 18 consumer runtime smoke failed" }
-  npx --no-install tsc --strict --exactOptionalPropertyTypes --target ES2022 --module NodeNext --moduleResolution NodeNext --types node --noEmit .\package-types.mts
-  if ($LASTEXITCODE -ne 0) { throw "Consumer declaration smoke failed" }
-} finally {
-  Pop-Location
-}
+git status --short
+npm whoami --registry=https://registry.npmjs.org/
 ```
 
-This checks both the current Node runtime and the supported Node 18 line, with the minimum documented TypeScript minor version (5.4). The extra Node runtime may need to be downloaded from npm; it does not replace the system installation.
+The working tree should be clean. If login is needed, run `npm login --registry=https://registry.npmjs.org/` using an account with publish access. Then publish:
 
-Confirm the installed runtime fixture exercises construction without auto-start, explicit start, scoped and default global pause/resume, effective lifecycle fields, restart without loading, reload, shutdown, removed API absence, and operational query-list filters/search. The declaration fixture must accept every global scope and reject invalid scopes, expose the new lifecycle fields and optional operation scope, require a complete loader, type its context/persistence boundary and new-query state, reject the removed mutation methods, accept status names/readonly arrays/search/explicit `undefined`, reject invalid filter types, and preserve existing filter contracts with `exactOptionalPropertyTypes`. Record the tarball path, checksum/integrity, gate results, and installed-consumer results. Keep the changelog marked unreleased during preparation; update its status and date when finalizing the release, then pack and inspect the final archive again.
+```powershell
+npm publish --access public --tag latest --registry=https://registry.npmjs.org/
+```
 
-## Publish with GitHub Desktop and npm
+Publishing from the directory runs the package's `prepack` checks again. Complete npm's authentication prompts. Do not use `--ignore-scripts` for publication.
 
-Use this order after the checks above pass. Version 2.1.0 is already set in both manifests; do not increment it again.
+Verify the result:
 
-1. In GitHub Desktop, select this repository and the `main` branch. Commit the complete reviewed release, including the new recovery tests and [release notes](releases/v2.1.0.md). Suggested summary: `feat: add automatic failure recovery in v2.1.0`.
-2. In **History**, right-click that release commit, choose **Create Tag**, and enter `v2.1.0`. Click **Push origin** to push the commit and tag. Confirm both are visible on GitHub before publishing to npm.
-3. From this repository's root, run `npm whoami --registry=https://registry.npmjs.org/`. If authentication is needed, run `npm login --registry=https://registry.npmjs.org/` and follow its prompts using an account with publish access to the package.
-4. Confirm the working tree is clean with `git status --short`. Publish the committed source with `npm publish --access public --tag latest --registry=https://registry.npmjs.org/`. The package's `prepack` script reruns type checks, tests, coverage, build, and export checks. Complete npm's authentication/2FA prompts. Stop if a check or publication fails.
-5. Verify publication with `npm view @davincigraph/hedera-event-sync@2.1.0 version --registry=https://registry.npmjs.org/` and `npm view @davincigraph/hedera-event-sync dist-tags --json --registry=https://registry.npmjs.org/`. The version and `latest` should both be `2.1.0`.
-6. On GitHub, open **Releases**, then **Draft a new release**. Select the existing `v2.1.0` tag, use `v2.1.0 — Automatic failure recovery` as the title, and paste [the prepared release notes](releases/v2.1.0.md). Publish it as the latest stable release after npm verification succeeds. No additional binary attachments are required for this package.
+```powershell
+npm view @davincigraph/hedera-event-sync@3.0.0 version --registry=https://registry.npmjs.org/
+npm view @davincigraph/hedera-event-sync dist-tags --json --registry=https://registry.npmjs.org/
+```
 
-An npm version cannot be overwritten. If a publish command has an uncertain outcome, check whether `2.1.0` exists before attempting it again. A GitHub release is separate from npm publication; publishing one does not automatically publish the other.
+The published version and `latest` should both be `3.0.0`. If publication has an uncertain outcome, check these values before retrying: an npm version cannot be overwritten.
 
-Official instructions: [GitHub Desktop tags](https://docs.github.com/en/desktop/managing-commits/managing-tags-in-github-desktop), [GitHub releases](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository), and [npm public scoped packages](https://docs.npmjs.com/creating-and-publishing-scoped-public-packages/).
+## Announce the GitHub Release
+
+After npm verification, open the repository's **Releases** page and draft a release from tag `v3.0.0`. Use title **v3.0.0 — Forward reading and continuous catch-up** and paste [the release notes](releases/v3.0.0.md). Publish it as the latest release. No binary attachment is required.
+
+Official references: [GitHub Desktop commits](https://docs.github.com/en/desktop/making-changes-in-a-branch/committing-and-reviewing-changes-to-your-project-in-github-desktop), [Desktop tags](https://docs.github.com/en/desktop/managing-commits/managing-tags-in-github-desktop), [npm publish](https://docs.npmjs.com/cli/v11/commands/npm-publish/), and [npm lifecycle scripts](https://docs.npmjs.com/cli/v11/using-npm/scripts/).

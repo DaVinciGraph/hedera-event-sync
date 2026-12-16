@@ -5,7 +5,7 @@ import { DEFAULTS } from "../../constants";
 import { withJitter } from "../../utils/jitter";
 import { sleep, sleepWithSignal } from "../../utils/timer";
 import { SyncHooks } from "../../hooks/SyncHooks";
-import { compareHederaTimestamps, currentHederaTimestamp, normalizeHederaTimestamp, subtractHederaTimestampSeconds } from "../../utils/timestamp";
+import { compareHederaTimestamps, currentHederaTimestamp, normalizeHederaTimestamp } from "../../utils/timestamp";
 import { compareCursor } from "../../utils/comparators";
 import { snapshotQuery, snapshotReadCycle, snapshotValue } from "../../utils/snapshot";
 import { runInUserCallback } from "../../utils/userCallback";
@@ -41,8 +41,8 @@ export abstract class ReadJob {
 		private readonly failureRecoveryDelayMs?: number
 	) {
 		const ts = query.params.timestamp ?? "0";
-		const idx = "index" in query.params ? query.params.index ?? 0 : 0;
-		this.cursor = { timestamp: normalizeHederaTimestamp(ts), index: Number(idx) };
+		const idx = query.type === "Transactions" ? query.params.index ?? 0 : query.params.index;
+		this.cursor = { timestamp: normalizeHederaTimestamp(ts), ...(idx === undefined ? {} : { index: idx }) };
 		this.initialCursor = { ...this.cursor };
 		this.status = { ...query.read.status };
 		this.lastNotifiedStatus = this.status.name;
@@ -82,6 +82,7 @@ export abstract class ReadJob {
 		while (!this.aborted) {
 			this.abortController = new AbortController();
 			const signal = this.abortController.signal;
+			let continueCatchUp = false;
 			await this.settleStatusTransitions();
 
 			// Auto-resume if paused due to backpressure and backlog dropped
@@ -142,7 +143,7 @@ export abstract class ReadJob {
 					});
 
 					let predicateFailed = false;
-					const predicateDeferred = this.query.read.until !== undefined && this.getReplayFloor() !== undefined;
+					const predicateDeferred = this.query.read.until !== undefined && this.getReadFloor() !== undefined;
 					if (!this.aborted && !signal.aborted && !predicateDeferred && this.query.read.until) {
 						try {
 							const fulfilled = await runInUserCallback(
@@ -162,6 +163,7 @@ export abstract class ReadJob {
 					if (!predicateFailed && (!predicateDeferred || this.lastFailureSource !== "until")) {
 						this.resetConsecutiveFailures();
 					}
+					continueCatchUp = !predicateFailed && this.lastFailureSource !== "until";
 				} catch (err) {
 					const abortedDuringCycle = this.aborted || signal.aborted;
 					if (!abortedDuringCycle && !completionEmitted) {
@@ -194,6 +196,14 @@ export abstract class ReadJob {
 			}
 
 			await this.settleStatusTransitions();
+			if (continueCatchUp && !signal.aborted && !this.lifecycleHeld && this.status.name === "RUNNING" && this.hasPendingWork()) {
+				// A page budget yields fairly to other queries; it is not a polling
+				// boundary. Re-enter the loop so backpressure and lifecycle gates run
+				// before continuing the same pagination pass. A positive delay
+				// yields to timers/I/O even when the provider resolves immediately.
+				await this.waitWithAbort(1, signal);
+				continue;
+			}
 			const intervalSeconds = this.query.read.fetch.pollIntervalSeconds;
 			const jitteredSeconds = withJitter(intervalSeconds);
 			const delaySeconds = Number.isFinite(jitteredSeconds) ? jitteredSeconds : intervalSeconds;
@@ -244,9 +254,14 @@ export abstract class ReadJob {
 		return { ...this.cursor };
 	}
 
-	/** Timestamp boundary that must remain replayable while pagination is unfinished. */
-	getReplayFloor(): string | undefined {
+	/** Earliest timestamp whose pages have not yet been completely committed. */
+	getReadFloor(): string | undefined {
 		return undefined;
+	}
+
+	/** Whether the current pass still has pages or bounded historical windows to read. */
+	hasPendingWork(): boolean {
+		return false;
 	}
 
 	getLastCycle(): ReadCycleAudit | undefined {
@@ -274,16 +289,15 @@ export abstract class ReadJob {
 
 	protected abstract cycle(signal: AbortSignal): Promise<SyncReadItem[]>;
 
-	protected replayStartTimestamp(): string {
-		const replay = subtractHederaTimestampSeconds(this.cursor.timestamp, this.query.read.consistency.overlapSeconds);
-		return compareHederaTimestamps(replay, this.initialCursor.timestamp) < 0 ? this.initialCursor.timestamp : replay;
+	protected readStartTimestamp(): string {
+		return this.cursor.timestamp;
 	}
 
-	protected safeHeadTimestamp(): string {
-		return currentHederaTimestamp(this.query.read.consistency.finalityLagSeconds);
+	protected readTargetTimestamp(): string {
+		return currentHederaTimestamp();
 	}
 
-	protected isEligibleCursor(item: Cursor, lowerBound = this.replayStartTimestamp()): boolean {
+	protected isEligibleCursor(item: Cursor, lowerBound = this.readStartTimestamp()): boolean {
 		if (compareCursor(item, this.initialCursor) <= 0) return false;
 		return compareHederaTimestamps(item.timestamp, lowerBound) >= 0;
 	}

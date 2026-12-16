@@ -33,18 +33,6 @@ export type ContractLogTopicsFilter = readonly [
 	(ContractLogTopicFilter | undefined)?,
 ];
 
-/** Controls the safe and replayable time range used by a read job. */
-export type ReadConsistency = {
-	/** Keep the request's upper timestamp bound behind the local clock. Defaults to 15 seconds. */
-	finalityLagSeconds?: number;
-	/**
-	 * Re-read this history horizon for records indexed late within it. Defaults
-	 * to 30 seconds. Topic-filtered log queries require a value shorter than
-	 * their usable seven-day Mirror Node request window.
-	 */
-	overlapSeconds?: number;
-};
-
 /** Settings shared by every Mirror Node reader. */
 export type ReadCommon = {
 	/** Provider selection, polling cadence, and per-cycle pagination limits. */
@@ -53,7 +41,7 @@ export type ReadCommon = {
 		network: NetworkName;
 		/** Provider name configured in the supplied REST client. */
 		restProvider: ProviderName;
-		/** Base delay between completed read cycles; runtime jitter is applied. */
+		/** Base polling delay after catch-up; pending pages and historical windows continue immediately. Runtime jitter is applied. */
 		pollIntervalSeconds?: number;
 		/** Requested Mirror Node page size. */
 		batchSize?: number;
@@ -62,10 +50,9 @@ export type ReadCommon = {
 		/** Optional delay between successive pages in a cycle. */
 		nextDelayMs?: number;
 	};
-	consistency?: ReadConsistency;
 	/** Pauses this reader after the configured number of consecutive failures. */
 	pauseAfterConsecutiveFailures: number;
-	/** Synchronous pause predicate evaluated after a successful cycle with no unfinished replay sweep. */
+	/** Synchronous pause predicate evaluated after a successful cycle once its read window is fully drained. */
 	until?: (cursor: Readonly<Cursor>) => boolean;
 };
 
@@ -100,7 +87,7 @@ export type MultiContractLogsParams = {
 	topics: ContractLogTopicsFilter;
 	/** Initial or restored source timestamp. Numbers are safe-integer seconds; use a string for fractional seconds. */
 	timestamp?: string | number;
-	/** Initial or restored tie-breaker for records sharing a timestamp. */
+	/** Last accepted log index at timestamp (exclusive). Omit to include every log at timestamp. */
 	index?: number;
 	/**
 	 * Admission check receiving a frozen log snapshot before ABI decoding or
@@ -119,6 +106,7 @@ export type SingleContractLogsParams = {
 	topics?: ContractLogTopicsFilter;
 	/** Numbers are safe-integer seconds; use a string to preserve fractional seconds exactly. */
 	timestamp?: string | number;
+	/** Last accepted log index at timestamp (exclusive). Omit for an inclusive timestamp boundary. */
 	index?: number;
 };
 
@@ -146,13 +134,13 @@ export type TransactionsParams = {
 /** Canonical cursor and resolver state exposed for a global log runtime. */
 export type RuntimeMultiContractLogsParams = Omit<MultiContractLogsParams, "timestamp" | "index"> & {
 	timestamp: string;
-	index: number;
+	index?: number;
 };
 
 /** Canonical cursor and filter state exposed for a single-contract log runtime. */
 export type RuntimeSingleContractLogsParams = Omit<SingleContractLogsParams, "timestamp" | "index"> & {
 	timestamp: string;
-	index: number;
+	index?: number;
 };
 
 /** Canonical cursor and endpoint filters exposed for a transaction runtime. */
@@ -171,7 +159,6 @@ type RuntimeReadCommon = Omit<ReadCommon, "fetch"> & {
 		maxPagesPerCycle: number;
 		nextDelayMs: number;
 	};
-	consistency: Required<ReadConsistency>;
 };
 
 type RuntimeProcess<T extends ProcessBase> = Omit<T, "maxQueuedProcesses" | "holdPeriod" | "nextDelayMs"> & {

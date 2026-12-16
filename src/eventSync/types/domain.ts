@@ -103,13 +103,19 @@ export type ProcessStep = {
 	durationSec: number;
 };
 
-/** Canonical Mirror Node position ordered by timestamp and then index. */
-export type Cursor = { timestamp: string; index: number };
+/**
+ * Canonical Mirror Node position ordered by timestamp and then index.
+ * An index identifies the last accepted record (exclusive). Without an index,
+ * the timestamp is an inclusive scan boundary, including its index-zero log.
+ * Preserve the absence of an index when saving and restoring log cursors.
+ */
+export type Cursor = { timestamp: string; index?: number };
 
 /**
  * Monotonic, restart-safe cursor derived from successful processing progress.
- * It deliberately retains the configured overlap horizon so late-indexed
- * records remain eligible after a restart.
+ * Unfinished read windows and older queued records can hold it behind the
+ * latest successful record. Empty windows add no processing progress, but
+ * completing them can release progress held behind an unfinished read.
  */
 export type ProcessedCheckpoint = Cursor;
 

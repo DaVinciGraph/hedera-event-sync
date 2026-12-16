@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.0.0 — 2026-12-16
+
+### Breaking changes
+
+- Removed `defaults.overlapSeconds`, `defaults.finalityLagSeconds`, `read.consistency`, and the `ReadConsistency` type. Readers no longer perform recurring history sweeps.
+- `Cursor.index` and runtime log indexes are optional. Omit the index for an inclusive timestamp boundary; supply it to resume after an accepted log. Persistence adapters must preserve absence instead of substituting zero.
+- Processed checkpoints no longer subtract an overlap horizon. Persist processed checkpoints and retain idempotent handlers for retries and restart replay. Follow the [v3 migration guide](docs/migration-v3.md), including the treatment of legacy index-zero checkpoints.
+
+### Changed
+
+- Single-contract log queries without topics and transaction queries use open-ended requests. Their read cursor advances only to returned records and remains unchanged on empty responses.
+- Topic-filtered log queries retain bounded seven-day windows and use an internal two-hour empty-window safety margin. Returned logs advance the cursor immediately; the margin only limits movement through empty time after a window drains.
+- Pending pages and historical windows continue without a polling wait, including across empty historical windows. Once caught up, readers return to their configured polling interval.
+
+### Fixed
+
+- Fresh log requests use Mirror Node's paired `timestamp >= T` / `index > I` continuation after an accepted log, avoiding repeat reads at that position while retaining index-zero logs at later timestamps.
+- Initial and synthetic log boundaries omit the index. Reload and restart preserve that absence instead of inheriting a configured index at a different timestamp.
+
+The [delivery guarantees](docs/reference.md#delivery-guarantees) describe retry, checkpoint, and indexing limits. See the [release notes](docs/releases/v3.0.0.md).
+
 ## 2.1.0 — 2026-11-11
 
 ### Added

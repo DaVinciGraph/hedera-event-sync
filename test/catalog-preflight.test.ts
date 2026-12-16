@@ -6,7 +6,7 @@ import { HederaEventSync, type QueryConfig } from "../src/index";
 const query = (id = 1): Extract<QueryConfig, { type: "Transactions" }> => ({
 	type: "Transactions", id, title: `Query ${id}`,
 	read: { fetch: { network: "testnet", restProvider: "public", pollIntervalSeconds: 60, batchSize: 10, nextDelayMs: 0 },
-		pauseAfterConsecutiveFailures: 2, consistency: { finalityLagSeconds: 0, overlapSeconds: 0 } },
+		pauseAfterConsecutiveFailures: 2 },
 	params: { accountId: "0.0.123", timestamp: "1700000000" },
 	process: { pauseAfterConsecutiveFailures: 2, maxQueuedProcesses: 10 },
 });

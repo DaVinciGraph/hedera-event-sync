@@ -10,14 +10,6 @@ export const TOPIC_LOG_WINDOW_NANOS = BigInt(TOPIC_LOG_WINDOW_SECONDS) * NANOS_P
 /** Inclusive `gte`/`lte` bounds leave one nanosecond less than the nominal window. */
 export const TOPIC_LOG_WINDOW_SPAN_NANOS = TOPIC_LOG_WINDOW_NANOS - 1n;
 
-/** Returns whether replaying this overlap still moves a bounded topic window forward. */
-export function topicLogOverlapCanAdvance(overlapSeconds: number): boolean {
-	if (!Number.isFinite(overlapSeconds) || overlapSeconds < 0) return false;
-	if (overlapSeconds >= TOPIC_LOG_WINDOW_SECONDS) return false;
-	const overlapNanos = BigInt(Math.floor(overlapSeconds * Number(NANOS_PER_SECOND)));
-	return overlapNanos < TOPIC_LOG_WINDOW_SPAN_NANOS;
-}
-
 /** Applies the exact inclusive seven-day bound required by topic-filtered log endpoints. */
 export function boundedTopicLogWindowEnd(startTimestamp: string, requestedEnd?: string): string {
 	const startNs = parseHederaTimestampNs(startTimestamp);

@@ -55,7 +55,7 @@ describe("HederaEventSync lifecycle", () => {
 		const resolved = sync.getQuery(1)!;
 		assert.equal(resolved.read.fetch.pollIntervalSeconds, 30);
 		assert.equal(resolved.read.fetch.batchSize, 100);
-		assert.deepEqual(resolved.read.consistency, { finalityLagSeconds: 15, overlapSeconds: 30 });
+		assert.equal("consistency" in resolved.read, false);
 		assert.equal(resolved.params.timestamp, "1.000000000");
 
 		resolved.title = "mutated snapshot";
@@ -548,30 +548,16 @@ describe("HederaEventSync lifecycle", () => {
 		await sync.shutdown();
 	});
 
-	it("rejects only topic-filtered overlaps that cannot move the seven-day window forward", async () => {
+	it("keeps the empty-window safety policy out of resolved query options", async () => {
 		const { sync, load } = await fixture();
-		const stalled = query(63);
-		stalled.read.consistency = { overlapSeconds: 604_799.999_999_999 };
-		await assert.rejects(load(stalled), /usable seven-day topic-query window/);
-
-		const advancing = query(64);
-		advancing.read.consistency = { overlapSeconds: 604_799.999_999_998 };
-
-
-		const unfilteredSingle = {
-			...query(65),
-			type: "Single-Contract-Logs" as const,
-			contract: { address: "0.0.123" },
-			params: { timestamp: "1" },
-			read: { ...query().read, consistency: { overlapSeconds: 604_800 } },
-		};
-
-
-		const transactions = transactionQuery(66);
-		transactions.read.consistency = { overlapSeconds: 604_800 };
-		await load(advancing, unfilteredSingle, transactions);
-		assert.equal(sync.listQueries().length, 3);
-		await sync.shutdown();
+		try {
+			await load(query(63), transactionQuery(64));
+			for (const id of [63, 64]) {
+				assert.equal("consistency" in sync.getQuery(id)!.read, false);
+			}
+		} finally {
+			await sync.shutdown();
+		}
 	});
 
 	it("validates and canonicalizes transaction result filters at the runtime boundary", async () => {

@@ -16,7 +16,6 @@ function query(policy?: "error" | "skip"): Extract<RuntimeQueryConfig, { type: "
 		title: "transaction ingestion",
 		read: {
 			fetch: { network: "testnet", restProvider: "public", pollIntervalSeconds: 30, batchSize: 100, maxPagesPerCycle: 10, nextDelayMs: 0 },
-			consistency: { finalityLagSeconds: 0, overlapSeconds: 30 },
 			pauseAfterConsecutiveFailures: 3,
 			status: { name: "RUNNING" },
 		},
@@ -87,10 +86,10 @@ describe("transaction page ingestion", () => {
 		assert.equal(requests[0].transactionType, undefined);
 		assert.deepEqual(collected, transactions);
 		assert.deepEqual(staged.map((item) => item.process.rawData), transactions);
-		assert.deepEqual(job.getCursor(), { timestamp: "100.000000000", index: 0 });
+		assert.deepEqual(job.getCursor(), { timestamp: "12.000000001", index: 0 });
 	});
 
-	it("forwards an explicit type on every fresh fetch and overlap replay, including a failed request", async () => {
+	it("forwards an explicit type on every forward fetch, including a failed request", async () => {
 		const config = query();
 		config.params.transactionType = "CONTRACTCALL";
 		config.params.result = null;
@@ -128,13 +127,13 @@ describe("transaction page ingestion", () => {
 		assert.equal(requests.length, 3);
 		assert.deepEqual(requests.map((params) => params.transactionType), ["CONTRACTCALL", "CONTRACTCALL", "CONTRACTCALL"]);
 		assert.deepEqual(requests.map((params) => params.signal), signals);
+		assert.deepEqual(requests.map((params) => params.timestampGte), ["1.000000000", "1.000000000", "10.000000001"]);
 		for (const request of requests) {
 			assert.equal(request.accountId, config.params.accountId);
 			assert.equal(request.provider, config.read.fetch.restProvider);
 			assert.equal(request.network, config.read.fetch.network);
 			assert.equal(request.pageSize, config.read.fetch.batchSize);
-			assert.equal(request.timestampGte, "1.000000000");
-			assert.ok(request.timestampLte);
+			assert.equal(request.timestampLte, undefined);
 			assert.equal(request.result, null);
 		}
 		assert.deepEqual(sourceKeys, ["transaction:5:10.000000001", "transaction:5:10.000000001"]);
@@ -191,7 +190,7 @@ describe("transaction page ingestion", () => {
 		assert.equal(staged[0].process.eventName, "HANDLED");
 		assert.equal(staged[0].process.pointerIDX, 2);
 		assert.equal(staged[0].process.sourceKey, "transaction:5:10.000000001");
-		assert.deepEqual(job.getCursor(), { timestamp: "100.000000000", index: 0 });
+		assert.deepEqual(job.getCursor(), { timestamp: "12.000000001", index: 0 });
 	});
 
 	it("uses one provider-independent dedupe key for the same canonical transaction", async () => {
@@ -229,7 +228,7 @@ describe("transaction page ingestion", () => {
 		assert.equal(new Set(sourceKeys).size, 1);
 	});
 
-	it("continues from the provider next link across bounded cycles when overlap is disabled", async () => {
+	it("continues from the provider next link across bounded cycles", async () => {
 		const registry = new HandlerRegistry();
 		registry.registerTransaction("HANDLED", { async handle() {} });
 		const third = page([tx("HANDLED", "3.000000000")]);
@@ -243,7 +242,6 @@ describe("transaction page ingestion", () => {
 		const config = query();
 		config.params.timestamp = "0.000000000";
 		config.read.fetch.maxPagesPerCycle = 1;
-		config.read.consistency.overlapSeconds = 0;
 		let initialFetches = 0;
 		const committed: string[] = [];
 		const job = new ExposedTransactionsReadJob(
@@ -266,7 +264,7 @@ describe("transaction page ingestion", () => {
 
 		assert.equal(initialFetches, 1);
 		assert.deepEqual(committed, ["1.000000000", "2.000000000", "3.000000000"]);
-		assert.deepEqual(job.getCursor(), { timestamp: "10.000000000", index: 0 });
+		assert.deepEqual(job.getCursor(), { timestamp: "3.000000000", index: 0 });
 	});
 
 	it("does not advance the cursor when abort interrupts an asynchronous unhandled-item hook", async () => {

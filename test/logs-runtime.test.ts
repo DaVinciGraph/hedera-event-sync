@@ -20,7 +20,6 @@ function query(): Extract<RuntimeQueryConfig, { type: "Single-Contract-Logs" }> 
 		title: "full log pipeline",
 		read: {
 			fetch: { network: "testnet", restProvider: "public", pollIntervalSeconds: 30, batchSize: 10, maxPagesPerCycle: 10, nextDelayMs: 0 },
-			consistency: { finalityLagSeconds: 0, overlapSeconds: 0 },
 			pauseAfterConsecutiveFailures: 3,
 			status: { name: "RUNNING" },
 		},
@@ -81,7 +80,7 @@ describe("single-contract log runtime", () => {
 		assert.equal(normalized, true);
 		assert.equal(handled, true);
 		assert.equal(queued.status, "Processed");
-		assert.deepEqual(runtime.getProcessedCheckpoint(), { timestamp: "1.999999999", index: 0 });
+		assert.deepEqual(runtime.getProcessedCheckpoint(), { timestamp: "2.000000000", index: 2 });
 		assert.equal(runtime.store.countByQuery(77), 0);
 		await runtime.stop();
 	});

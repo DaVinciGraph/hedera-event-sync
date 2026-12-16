@@ -225,7 +225,7 @@ describe("RestClient cursor windows", () => {
 		);
 	});
 
-	it("uses a timestamp range and never combines timestamp and index comparators", async () => {
+	it("does not attach a cursor index to a different range's starting timestamp", async () => {
 		const calls: Array<[string, unknown]> = [];
 		const builder: any = new Proxy({}, {
 			get: (_target, property) => (value?: unknown) => {
@@ -255,6 +255,33 @@ describe("RestClient cursor windows", () => {
 		assert.ok(calls.some(([name, value]) => name === "lessThanOrEqualTo" && value === "30.000000000"));
 		assert.equal(calls.some(([name]) => name === "index" || name === "greaterThan"), false);
 	});
+
+	for (const global of [false, true]) {
+		it(`${global ? "global" : "single-contract"} log requests use exclusive indices only at the cursor timestamp`, async (t) => {
+			const requests: URL[] = [];
+			t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+				requests.push(new URL(input instanceof Request ? input.url : input));
+				return Response.json({ logs: [], links: { next: null } });
+			});
+			const rest = new RestClient(new HederaRestClient({
+				defaultProvider: "public", provider: { public: { testnet: { url: "https://mirror.example" } } },
+			}));
+			for (const index of [undefined, 0, 7]) {
+				for (const start of ["20.000000000", "30.000000000"]) {
+					const params = {
+						provider: "public", network: "testnet", address: "0.0.123",
+						topics: [`0x${"1".repeat(64)}`] as const, cursor: { timestamp: "20.0", index },
+						timestampGte: start, timestampLte: "40.000000000", batchSize: 10,
+					};
+					await (global ? rest.fetchGlobalLogs(params) : rest.fetchContractLogs(params));
+					const url = requests.at(-1)!;
+					assert.deepEqual(url.searchParams.getAll("timestamp"), [`gte:${start}`, "lte:40.000000000"]);
+					assert.equal(url.searchParams.get("index"), index !== undefined && start.startsWith("20.") ? `gt:${index}` : null);
+					assert.equal(url.searchParams.get("order"), "asc");
+				}
+			}
+		});
+	}
 
 	it("bounds single-contract topic searches and forwards repeated values for independent positions", async () => {
 		const calls: Array<{ name: string; values: unknown[] }> = [];

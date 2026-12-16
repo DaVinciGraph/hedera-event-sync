@@ -15,7 +15,6 @@ function transactionQuery(): Extract<RuntimeQueryConfig, { type: "Transactions" 
 		title: "hook isolation",
 		read: {
 			fetch: { network: "testnet", restProvider: "public", pollIntervalSeconds: 30, batchSize: 100, maxPagesPerCycle: 10, nextDelayMs: 0 },
-			consistency: { finalityLagSeconds: 15, overlapSeconds: 30 },
 			pauseAfterConsecutiveFailures: 3,
 			status: { name: "RUNNING" },
 		},
@@ -203,8 +202,8 @@ describe("hook failure isolation", () => {
 		});
 
 		await queue.processOne(process);
-		assert.deepEqual(order, ["step:1", "step:2", "step:3", "step:4", "success", "checkpoint:1699999970.000000002"]);
-		assert.deepEqual(queue.getProcessedCheckpoint(), { timestamp: "1699999970.000000002", index: 0 });
+		assert.deepEqual(order, ["step:1", "step:2", "step:3", "step:4", "success", "checkpoint:1700000000.000000003"]);
+		assert.deepEqual(queue.getProcessedCheckpoint(), { timestamp: "1700000000.000000003", index: 2 });
 		queue.dispose();
 	});
 

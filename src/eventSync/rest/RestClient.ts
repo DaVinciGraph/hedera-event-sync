@@ -11,7 +11,8 @@ import type {
 } from "@davincigraph/hedera-rest-client";
 import { HederaRestClient } from "@davincigraph/hedera-rest-client";
 import type { SyncContractLog, SyncContractLogsPage, SyncTransaction, SyncTransactionsPage } from "../types/mirror";
-import { normalizeHederaTimestamp, parseHederaTimestampNs } from "../utils/timestamp";
+import { compareHederaTimestamps, normalizeHederaTimestamp, parseHederaTimestampNs } from "../utils/timestamp";
+import type { Cursor } from "../types/domain";
 import { boundedTopicLogWindowEnd, hasContractLogTopicFilters } from "../utils/topicLogWindow";
 import { normalizeTransactionType } from "../utils/transactionType";
 
@@ -20,7 +21,7 @@ export type GlobalLogsParams = {
 	provider: string;
 	network: NetworkName;
 	topics?: ContractLogTopicsFilter;
-	cursor: { timestamp: string; index: number };
+	cursor: Cursor;
 	timestampGte?: string;
 	timestampLte?: string;
 	batchSize: number;
@@ -38,7 +39,7 @@ export type ContractLogsParams = {
 	network: NetworkName;
 	address: string;
 	topics?: ContractLogTopicsFilter;
-	cursor: { timestamp: string; index: number };
+	cursor: Cursor;
 	timestampGte?: string;
 	timestampLte?: string;
 	batchSize: number;
@@ -92,6 +93,9 @@ export class RestClient {
 				if (hasTopicValue(topics?.[3])) qb = qb.topic3(...topicValues(topics[3]));
 
 				qb = qb.timestamp().greaterThanOrEqualTo(timestampGte);
+				if (cursor.index !== undefined && compareHederaTimestamps(timestampGte, cursor.timestamp) === 0) {
+					qb = qb.index().greaterThan(cursor.index);
+				}
 				if (windowEnd) qb = qb.timestamp().lessThanOrEqualTo(windowEnd);
 				qb = qb.limit(batchSize);
 				qb = qb.order("asc");
@@ -120,6 +124,9 @@ export class RestClient {
 		const operation = c
 			.logs((q) => {
 				let qb = q.idOrAddress(address).timestamp().greaterThanOrEqualTo(timestampGte);
+				if (cursor.index !== undefined && compareHederaTimestamps(timestampGte, cursor.timestamp) === 0) {
+					qb = qb.index().greaterThan(cursor.index);
+				}
 				if (windowEnd) qb = qb.timestamp().lessThanOrEqualTo(windowEnd);
 				if (hasTopicValue(topics?.[0])) qb = qb.topic0(...topicValues(topics[0]));
 				if (hasTopicValue(topics?.[1])) qb = qb.topic1(...topicValues(topics[1]));

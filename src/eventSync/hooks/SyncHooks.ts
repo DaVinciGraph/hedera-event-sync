@@ -40,7 +40,7 @@ export type HookFailure = ReadonlyCallbackValue<{
 
 /** Terminal result delivered once for each read cycle. */
 export type ReadCycleResult = ReadonlyCallbackValue<{
-	/** On success, eligible normalized records including explicit exclusions and overlap replays; failures report an empty array. */
+	/** On success, eligible normalized records including explicit exclusions; failures report an empty array. */
 	items: SyncReadItem[];
 	/** Ingestion cursor; this can be ahead of the processed checkpoint. */
 	cursor: Cursor;
@@ -94,8 +94,8 @@ export interface SyncHooks {
 	onProcessSucceeded?: (query: HookQuery, process: HookProcess) => void | Promise<void>;
 	/**
 	 * Called after a successful process with the current restart-safe cursor.
-	 * The cursor may remain unchanged while processing advances inside the
-	 * configured replay horizon.
+	 * The cursor may remain unchanged while a read window or older queued
+	 * record is unfinished.
 	 */
 	onProcessedCheckpoint?: (query: HookQuery, cursor: ReadonlyCallbackValue<ProcessedCheckpoint>, process: HookProcess) => void | Promise<void>;
 	/** Called when an item's configured consecutive-failure threshold is reached. */

@@ -17,7 +17,6 @@ import {
 	formatHederaTimestampNs,
 	normalizeHederaTimestamp,
 	parseHederaTimestampNs,
-	subtractHederaTimestampSeconds,
 } from "../../utils/timestamp";
 import { associateUserCallbackOwner, runInUserCallback } from "../../utils/userCallback";
 import { errorDetails, serializeError } from "../../utils/error";
@@ -72,7 +71,7 @@ export class ProcessQueue {
 		private readonly hooks: SyncHooks,
 		private readonly rest: RestClient,
 		private readonly callbackOwner?: object,
-		private readonly getReplayFloor?: () => string | undefined,
+		private readonly getReadFloor?: () => string | undefined,
 		private readonly failureRecoveryDelayMs?: number
 	) {
 		this.status = { ...query.process.status };
@@ -80,9 +79,10 @@ export class ProcessQueue {
 		this.holdPeriod = this.query.process.holdPeriod ?? "daily";
 		this.nextDelayMs = Math.max(0, this.query.process.nextDelayMs ?? 0);
 		this.maxQueuedProcesses = this.query.process.maxQueuedProcesses;
+		const initialIndex = query.type === "Transactions" ? query.params.index ?? 0 : query.params.index;
 		this.initialProcessedCheckpoint = {
 			timestamp: normalizeHederaTimestamp(this.query.params.timestamp ?? 0),
-			index: this.query.params.index ?? 0,
+			...(initialIndex === undefined ? {} : { index: initialIndex }),
 		};
 		this.successfulHighWater = { ...this.initialProcessedCheckpoint };
 		this.processedCheckpoint = { ...this.initialProcessedCheckpoint };
@@ -93,15 +93,13 @@ export class ProcessQueue {
 	}
 
 	/**
-	 * Return a monotonic restart cursor that retains the configured replay window.
-	 * It deliberately trails the raw successful high-water mark so a restart can
-	 * still discover late records, including unfinished replay pages and queued
-	 * records that are older than the current forward-pagination window.
+	 * Return successful processing progress, bounded by unfinished reads and
+	 * queued or in-flight records so a restart cannot skip unprocessed work.
 	 */
 	getProcessedCheckpoint(): ProcessedCheckpoint {
-		// An empty or duplicate-only replay can release its barrier without a new
+		// An empty or duplicate-only continuation can release its barrier without a new
 		// process succeeding. Recompute so inspection can observe that progress.
-		this.processedCheckpoint = this.toReplaySafeCheckpoint(this.successfulHighWater);
+		this.processedCheckpoint = this.toSafeCheckpoint(this.successfulHighWater);
 		return { ...this.processedCheckpoint };
 	}
 
@@ -388,7 +386,7 @@ export class ProcessQueue {
 			await this.hooks.onProcessSucceeded?.(this.query, proc);
 			this.successfulHighWater = maxCursor(this.successfulHighWater, { timestamp: proc.pointerTS, index: proc.pointerIDX });
 			this.releasePendingTimestamp(proc.id);
-			this.processedCheckpoint = this.toReplaySafeCheckpoint(this.successfulHighWater);
+			this.processedCheckpoint = this.toSafeCheckpoint(this.successfulHighWater);
 			await this.hooks.onProcessedCheckpoint?.(this.query, this.processedCheckpoint, proc);
 			this.scheduleProcessRetention(proc);
 		} catch (err) {
@@ -798,24 +796,22 @@ export class ProcessQueue {
 		}
 	}
 
-	private toReplaySafeCheckpoint(highWater: ProcessedCheckpoint): ProcessedCheckpoint {
-		const replayStart = subtractHederaTimestampSeconds(highWater.timestamp, this.query.read.consistency.overlapSeconds);
-		let replayStartNs = parseHederaTimestampNs(replayStart);
-		const replayFloor = this.getReplayFloor?.();
-		if (replayFloor !== undefined) {
-			const replayFloorNs = parseHederaTimestampNs(replayFloor);
-			if (replayFloorNs < replayStartNs) replayStartNs = replayFloorNs;
-		}
+	private toSafeCheckpoint(highWater: ProcessedCheckpoint): ProcessedCheckpoint {
+		const readFloor = this.getReadFloor?.();
+		let unfinishedTimestampNs = readFloor === undefined ? undefined : parseHederaTimestampNs(readFloor);
 		const pendingMinimum = this.pendingMinimums[this.pendingMinimumHead];
-		if (pendingMinimum && pendingMinimum.timestampNs < replayStartNs) {
-			replayStartNs = pendingMinimum.timestampNs;
+		if (pendingMinimum && (unfinishedTimestampNs === undefined || pendingMinimum.timestampNs < unfinishedTimestampNs)) {
+			unfinishedTimestampNs = pendingMinimum.timestampNs;
 		}
-		const candidate: ProcessedCheckpoint = {
-			// Read jobs use a strict lower bound. Persisting one nanosecond before
-			// the replay boundary admits every index at the boundary after restart.
-			timestamp: formatHederaTimestampNs(replayStartNs > 0n ? replayStartNs - 1n : 0n),
-			index: 0,
-		};
+		let candidate = highWater;
+		if (unfinishedTimestampNs !== undefined && unfinishedTimestampNs <= parseHederaTimestampNs(highWater.timestamp)) {
+			candidate = {
+				// Stay before unfinished work. This is a scan boundary, not an
+				// observed log; do not fabricate an accepted index on restart.
+				timestamp: formatHederaTimestampNs(unfinishedTimestampNs > 0n ? unfinishedTimestampNs - 1n : 0n),
+				...(this.query.type === "Transactions" ? { index: 0 } : {}),
+			};
+		}
 		return { ...maxCursor(this.processedCheckpoint, maxCursor(this.initialProcessedCheckpoint, candidate)) };
 	}
 }

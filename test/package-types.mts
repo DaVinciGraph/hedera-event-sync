@@ -3,6 +3,16 @@ import { HederaEventSync, ArgsLogHandler, HandlerRegistry, registerLogs, type Lo
 import type { ContractLogTopicsFilter as SubpathTopicsFilter, TransactionsParams as SubpathTransactionsParams, TransactionTypes as SubpathTransactionTypes } from "@davincigraph/hedera-event-sync/types/config";
 import type { FailureRecoveryOptions, HederaEventSyncOptions, QueryStatus } from "@davincigraph/hedera-event-sync";
 
+type ReaderDefaults = NonNullable<HederaEventSyncOptions["defaults"]>;
+const readerDefaults: ReaderDefaults = { pollIntervalSeconds: 30 };
+// @ts-expect-error The empty-window safety margin is internal, with no query override.
+const removedQueryConsistency: Partial<QueryConfig["read"]> = { consistency: { finalityLagSeconds: 0 } };
+// @ts-expect-error The internal safety margin is no longer an engine option.
+const removedDefaultFinality: ReaderDefaults = { finalityLagSeconds: 30 };
+// @ts-expect-error Forward readers no longer accept a history-overlap engine default.
+const removedDefaultOverlap: ReaderDefaults = { overlapSeconds: 30 };
+void readerDefaults; void removedQueryConsistency; void removedDefaultFinality; void removedDefaultOverlap;
+
 const recoveryPolicies: FailureRecoveryOptions[] = [{ enabled: false }, { enabled: true }, { enabled: true, delaySeconds: 3600 }];
 const recoveryStatus: QueryStatus = { name: "PAUSED", failureRecovery: { retryAt: Date.now() + 3600000 } };
 function configureRecovery(options: HederaEventSyncOptions) {

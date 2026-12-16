@@ -3,7 +3,7 @@ import { ReadJob } from "./ReadJob";
 import { maxCursor } from "../../utils/comparators";
 import type { HandlerRegistry } from "../../handlers/HandlerRegistry";
 import type { Process } from "../../types/domain";
-import { ReplayPaginator } from "../../utils/ReplayPaginator";
+import { ForwardPaginator } from "../../utils/ForwardPaginator";
 import { DEFAULTS } from "../../constants";
 import { SyncHooks } from "../../hooks/SyncHooks";
 import { RestClient } from "../../rest/RestClient";
@@ -11,14 +11,14 @@ import type { SyncTransaction, SyncTransactionsPage } from "../../types/mirror";
 import type { Cursor } from "../../types/domain";
 import type { StagedProcess } from "../queue/types";
 import { HandlerError } from "../../errors";
-import { normalizeHederaTimestamp } from "../../utils/timestamp";
+import { compareHederaTimestamps, normalizeHederaTimestamp } from "../../utils/timestamp";
 
 type TxQueryCfg = Extract<RuntimeQueryConfig, { type: "Transactions" }>;
-type CapturedTransactionItem = { transaction: SyncTransaction; cursor: Cursor };
+type CapturedTransactionItem = { transaction: SyncTransaction; cursor: Required<Cursor> };
 
 export class TransactionsReadJob extends ReadJob {
 	private queryTyped: TxQueryCfg;
-	private readonly pagination = new ReplayPaginator<SyncTransactionsPage>();
+	private readonly pagination = new ForwardPaginator<SyncTransactionsPage>();
 
 	constructor(
 		query: TxQueryCfg,
@@ -41,12 +41,8 @@ export class TransactionsReadJob extends ReadJob {
 		await this.pagination.run({
 			signal,
 			maxPages: this.maxPagesPerCycle,
-			replayEnabled: this.query.read.consistency.overlapSeconds > 0,
-			replayStart: this.replayStartTimestamp(),
-			safeHead: this.safeHeadTimestamp(),
-			fetch: (start, end) => this.fetchFirstPage(signal, start, end),
-			cursorTimestamp: () => this.cursor.timestamp,
-			advanceTo: (timestamp) => { this.cursor = maxCursor(this.cursor, { timestamp, index: 0 }); },
+			start: this.readStartTimestamp(),
+			fetch: (start) => this.fetchFirstPage(signal, start),
 			consume: async (page, lowerBound) => {
 				const batch = page.transactions;
 				await this.hooks.onReadPage?.(this.queryTyped, { kind: "transactions", itemCount: batch.length });
@@ -73,16 +69,22 @@ export class TransactionsReadJob extends ReadJob {
 				return !signal.aborted;
 			},
 		});
-		this.pruneSourceKeysBefore(this.getReplayFloor() ?? this.replayStartTimestamp());
+		const readFloor = this.getReadFloor();
+		this.pruneSourceKeysBefore(readFloor !== undefined && compareHederaTimestamps(readFloor, this.cursor.timestamp) < 0
+			? readFloor : this.cursor.timestamp);
 
 		return collected;
 	}
 
-	override getReplayFloor(): string | undefined {
-		return this.pagination.getReplayFloor();
+	override getReadFloor(): string | undefined {
+		return this.pagination.getReadFloor();
 	}
 
-	private async fetchFirstPage(signal: AbortSignal, timestampGte: string, timestampLte: string): Promise<SyncTransactionsPage | null> {
+	override hasPendingWork(): boolean {
+		return this.pagination.hasPendingWork();
+	}
+
+	private async fetchFirstPage(signal: AbortSignal, timestampGte: string): Promise<SyncTransactionsPage | null> {
 		if (signal.aborted) return null;
 		const { restProvider, network, batchSize } = this.queryTyped.read.fetch;
 		const accountId = this.queryTyped.params.accountId;
@@ -91,7 +93,6 @@ export class TransactionsReadJob extends ReadJob {
 			network,
 			accountId,
 			timestampGte,
-			timestampLte,
 			pageSize: batchSize,
 			result: this.queryTyped.params.result,
 			transactionType: this.queryTyped.params.transactionType,
@@ -135,7 +136,7 @@ export class TransactionsReadJob extends ReadJob {
 		if (staged.length === 0) return true;
 
 		await this.commitPage(staged, signal);
-		// Replaying an ambiguously committed page is safe because source keys are
+		// Retrying an ambiguously committed page is safe because source keys are
 		// deduplicated; advancing past it would risk permanently omitting records.
 		return !signal.aborted;
 	}

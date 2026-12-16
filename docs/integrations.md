@@ -49,10 +49,12 @@ CREATE TABLE example_sync_checkpoints (
   network text NOT NULL,
   query_key text NOT NULL,
   cursor_timestamp text NOT NULL,
-  cursor_index bigint NOT NULL CHECK (cursor_index >= 0),
+  cursor_index bigint CHECK (cursor_index >= 0),
   PRIMARY KEY (network, query_key)
 );
 ```
+
+The checkpoint index is nullable because a log checkpoint can be a timestamp-only boundary. Store an absent index as SQL `NULL` and restore it as absent; `0` is an actual accepted log index, not a default. Existing checkpoint schemas must allow this distinction. Follow the [v3 migration guide](migration-v3.md) when interpreting cursors saved by older versions.
 
 The transfer key uses the ledger plus the canonical log identity. It deliberately excludes runtime process IDs, provider names, and transaction hashes. `numeric(78, 0)` preserves an unsigned 256-bit integer without converting it to a JavaScript `number`; token decimals are a separate application concern.
 
@@ -93,18 +95,18 @@ function postgresIntegration(pool: Pool, network: string, queryKey: string, quer
   };
 
   async function loadCheckpoint(): Promise<ProcessedCheckpoint | undefined> {
-    const result = await pool.query<{ cursor_timestamp: string; cursor_index: string }>(
+    const result = await pool.query<{ cursor_timestamp: string; cursor_index: string | null }>(
       `SELECT cursor_timestamp, cursor_index::text AS cursor_index
        FROM example_sync_checkpoints WHERE network = $1 AND query_key = $2`,
       [network, queryKey],
     );
     const row = result.rows[0];
     if (!row) return undefined;
-    const index = Number(row.cursor_index);
-    if (!/^\d+\.\d{9}$/.test(row.cursor_timestamp) || !Number.isSafeInteger(index) || index < 0) {
+    const index = row.cursor_index === null ? undefined : Number(row.cursor_index);
+    if (!/^\d+\.\d{9}$/.test(row.cursor_timestamp) || (index !== undefined && (!Number.isSafeInteger(index) || index < 0))) {
       throw new Error("Stored checkpoint is invalid; inspect it before starting synchronization");
     }
-    return { timestamp: row.cursor_timestamp, index };
+    return { timestamp: row.cursor_timestamp, ...(index === undefined ? {} : { index }) };
   }
 
   async function saveCheckpoint(checkpoint: ProcessedCheckpoint) {
@@ -114,7 +116,7 @@ function postgresIntegration(pool: Pool, network: string, queryKey: string, quer
        VALUES ($1, $2, $3, $4)
        ON CONFLICT (network, query_key) DO UPDATE
        SET cursor_timestamp = EXCLUDED.cursor_timestamp, cursor_index = EXCLUDED.cursor_index`,
-      [network, queryKey, checkpoint.timestamp, checkpoint.index],
+      [network, queryKey, checkpoint.timestamp, checkpoint.index ?? null],
     );
   }
   const hooks: SyncHooks = {
@@ -171,7 +173,7 @@ export async function startPostgresTransfers(options: {
           },
           contract: { address: options.contractId },
           params: {
-            ...(saved ?? { timestamp: "0.000000000", index: 0 }),
+            ...(saved ?? { timestamp: "0.000000000" }),
             topics: ["0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"],
           },
           abi: [{ type: "event", name: "Transfer", inputs: [

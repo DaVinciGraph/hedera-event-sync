@@ -50,13 +50,13 @@ export function subtractHederaTimestampSeconds(value: string | number, seconds: 
 	return formatHederaTimestampNs(timestamp > delta ? timestamp - delta : 0n);
 }
 
-export function currentHederaTimestamp(finalityLagSeconds = 0): string {
-	if (!Number.isFinite(finalityLagSeconds) || finalityLagSeconds < 0) {
-		throw new Error("finalityLagSeconds must be a finite non-negative number");
+export function currentHederaTimestamp(offsetSeconds = 0): string {
+	if (!Number.isFinite(offsetSeconds) || offsetSeconds < 0) {
+		throw new Error("offsetSeconds must be a finite non-negative number");
 	}
 	const now = BigInt(Date.now()) * 1_000_000n;
-	const lag = secondsToNanoseconds(finalityLagSeconds);
-	return formatHederaTimestampNs(now > lag ? now - lag : 0n);
+	const offset = secondsToNanoseconds(offsetSeconds);
+	return formatHederaTimestampNs(now > offset ? now - offset : 0n);
 }
 
 /**

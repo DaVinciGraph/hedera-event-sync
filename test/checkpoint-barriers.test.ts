@@ -11,7 +11,7 @@ import type { RuntimeQueryConfig } from "../src/eventSync/types/config";
 import type { Process, ProcessedCheckpoint } from "../src/eventSync/types/domain";
 
 function setup(options: {
-	getReplayFloor?: () => string | undefined;
+	getReadFloor?: () => string | undefined;
 	hooks?: SyncHooks;
 	handler?: TransactionHandler;
 	initialCheckpoint?: ProcessedCheckpoint;
@@ -21,7 +21,6 @@ function setup(options: {
 		params: { accountId: "0.0.123", timestamp: "0.000000000", index: 0, result: "success", ...options.initialCheckpoint },
 		read: {
 			fetch: { network: "testnet", restProvider: "public", pollIntervalSeconds: 30, batchSize: 100, maxPagesPerCycle: 10, nextDelayMs: 0 },
-			consistency: { finalityLagSeconds: 0, overlapSeconds: 30 },
 			pauseAfterConsecutiveFailures: 3, status: { name: "RUNNING" },
 		},
 		process: {
@@ -36,12 +35,12 @@ function setup(options: {
 	const store = new ProcessStore();
 	const queue = new ProcessQueue(
 		query, registry, store, options.hooks ?? {}, new RestClient({} as HederaRestClient),
-		undefined, options.getReplayFloor
+		undefined, options.getReadFloor
 	);
 	let sequence = 0;
-	const create = (seconds: number) => store.createProcess({
+	const create = (seconds: number, index = 0) => store.createProcess({
 		queryId: query.id, sourceKey: `transaction:${++sequence}`, eventName: "CRYPTOTRANSFER",
-		data: {}, rawData: {}, pointerTS: `${seconds}.000000000`, pointerIDX: 0,
+		data: {}, rawData: {}, pointerTS: `${seconds}.000000000`, pointerIDX: index,
 		status: "Queued", timeOfEmit: 0, createdAt: 0, updatedAt: 0,
 	});
 	const processNext = async () => {
@@ -53,35 +52,35 @@ function setup(options: {
 	return { queue, create, handler, processNext };
 }
 
-describe("ProcessQueue replay checkpoint barriers", () => {
-	it("caps successful progress at an unfinished replay and releases duplicate-only replays on inspection", async () => {
-		let replayFloor: string | undefined = "50.000000000";
+describe("ProcessQueue checkpoint barriers", () => {
+	it("caps successful progress at an unfinished read and releases a completed continuation on inspection", async () => {
+		let readFloor: string | undefined = "50.000000000";
 		const notifications: ProcessedCheckpoint[] = [];
 		const { queue, create } = setup({
-			getReplayFloor: () => replayFloor,
+			getReadFloor: () => readFloor,
 			hooks: { onProcessedCheckpoint(_query, checkpoint) { notifications.push({ ...checkpoint }); } },
 		});
 		try {
-			await queue.processOne(create(120));
+			await queue.processOne(create(120, 7));
 			assert.deepEqual(queue.getProcessedCheckpoint(), { timestamp: "49.999999999", index: 0 });
 			assert.deepEqual(notifications, [{ timestamp: "49.999999999", index: 0 }]);
 
-			replayFloor = undefined;
+			readFloor = undefined;
 			const checkpoint = queue.getProcessedCheckpoint();
-			assert.deepEqual(checkpoint, { timestamp: "89.999999999", index: 0 });
+			assert.deepEqual(checkpoint, { timestamp: "120.000000000", index: 7 });
 			assert.equal(notifications.length, 1, "inspection does not fabricate a process-success notification");
 			checkpoint.timestamp = "0.000000000";
-			assert.equal(queue.getProcessedCheckpoint().timestamp, "89.999999999");
+			assert.equal(queue.getProcessedCheckpoint().timestamp, "120.000000000");
 		} finally {
 			queue.dispose();
 		}
 	});
 
-	it("retains the oldest queued replay record after the reader barrier releases and through retries", async () => {
-		let replayFloor: string | undefined = "50.000000000";
+	it("retains the oldest queued record after the read barrier releases and through retries", async () => {
+		let readFloor: string | undefined = "50.000000000";
 		let rejectLateRecord = true;
 		const { queue, create, handler, processNext } = setup({
-			getReplayFloor: () => replayFloor,
+			getReadFloor: () => readFloor,
 			handler: {
 				handle(_data, context) {
 					if (context.raw.consensus_timestamp === "55.000000000" && rejectLateRecord) throw new Error("retry late record");
@@ -97,7 +96,7 @@ describe("ProcessQueue replay checkpoint barriers", () => {
 			await processNext();
 			assert.equal(queue.getProcessedCheckpoint().timestamp, "49.999999999");
 
-			replayFloor = undefined;
+			readFloor = undefined;
 			assert.equal(queue.getProcessedCheckpoint().timestamp, "54.999999999");
 			await processNext();
 			assert.equal(late.status, "Queued");
@@ -106,22 +105,22 @@ describe("ProcessQueue replay checkpoint barriers", () => {
 			rejectLateRecord = false;
 			await processNext();
 			assert.equal(late.status, "Processed");
-			assert.equal(queue.getProcessedCheckpoint().timestamp, "89.999999999");
+			assert.equal(queue.getProcessedCheckpoint().timestamp, "120.000000000");
 			await processNext();
-			assert.equal(queue.getProcessedCheckpoint().timestamp, "119.999999999");
+			assert.equal(queue.getProcessedCheckpoint().timestamp, "150.000000000");
 		} finally {
 			queue.dispose();
 		}
 	});
 
 	it("installs all batch barriers before any enqueue observer can read a checkpoint", async () => {
-		let replayFloor: string | undefined = "50.000000000";
+		let readFloor: string | undefined = "50.000000000";
 		const observed: string[] = [];
 		const { queue, create, handler } = setup({
-			getReplayFloor: () => replayFloor,
+			getReadFloor: () => readFloor,
 			hooks: {
 				onProcessEnqueued() {
-					replayFloor = undefined;
+					readFloor = undefined;
 					observed.push(queue.getProcessedCheckpoint().timestamp);
 				},
 			},
@@ -150,29 +149,68 @@ describe("ProcessQueue replay checkpoint barriers", () => {
 	it("holds a shared timestamp until every queued record at that timestamp succeeds", async () => {
 		const { queue, create, handler, processNext } = setup();
 		try {
-			await queue.enqueueBatch([create(120), create(55), create(55)].map((process) => ({ process, handler })));
+			await queue.enqueueBatch([create(120, 1), create(55, 0), create(55, 1)].map((process) => ({ process, handler })));
 			await processNext();
 			assert.equal(queue.getProcessedCheckpoint().timestamp, "54.999999999");
 			await processNext();
 			assert.equal(queue.getProcessedCheckpoint().timestamp, "54.999999999");
 			await processNext();
-			assert.equal(queue.getProcessedCheckpoint().timestamp, "89.999999999");
+			assert.deepEqual(queue.getProcessedCheckpoint(), { timestamp: "120.000000000", index: 1 });
+		} finally {
+			queue.dispose();
+		}
+	});
+
+	it("does not acknowledge a successful index while another index at that timestamp is unfinished", async () => {
+		const { queue, create, handler, processNext } = setup();
+		try {
+			await queue.enqueueBatch([create(120, 2), create(120, 9)].map((process) => ({ process, handler })));
+			await processNext();
+			assert.deepEqual(queue.getProcessedCheckpoint(), { timestamp: "119.999999999", index: 0 });
+			await processNext();
+			assert.deepEqual(queue.getProcessedCheckpoint(), { timestamp: "120.000000000", index: 9 });
+		} finally {
+			queue.dispose();
+		}
+	});
+
+	it("retains an unfinished read at the successful timestamp until all its pages are committed", async () => {
+		let readFloor: string | undefined = "120.000000000";
+		const { queue, create } = setup({ getReadFloor: () => readFloor });
+		try {
+			await queue.processOne(create(120, 7));
+			assert.deepEqual(queue.getProcessedCheckpoint(), { timestamp: "119.999999999", index: 0 });
+			readFloor = undefined;
+			assert.deepEqual(queue.getProcessedCheckpoint(), { timestamp: "120.000000000", index: 7 });
+		} finally {
+			queue.dispose();
+		}
+	});
+
+	it("does not advance processing progress solely because an unfinished read completes", () => {
+		let readFloor: string | undefined = "120.000000000";
+		const initialCheckpoint = { timestamp: "100.000000000", index: 7 };
+		const { queue } = setup({ getReadFloor: () => readFloor, initialCheckpoint });
+		try {
+			assert.deepEqual(queue.getProcessedCheckpoint(), initialCheckpoint);
+			readFloor = undefined;
+			assert.deepEqual(queue.getProcessedCheckpoint(), initialCheckpoint);
 		} finally {
 			queue.dispose();
 		}
 	});
 
 	it("clamps barriers to the initial checkpoint and never moves successful progress backward", async () => {
-		let replayFloor: string | undefined = "0.000000000";
+		let readFloor: string | undefined = "0.000000000";
 		const initialCheckpoint = { timestamp: "100.000000000", index: 7 };
-		const { queue, create } = setup({ getReplayFloor: () => replayFloor, initialCheckpoint });
+		const { queue, create } = setup({ getReadFloor: () => readFloor, initialCheckpoint });
 		try {
 			await queue.processOne(create(120));
 			assert.deepEqual(queue.getProcessedCheckpoint(), initialCheckpoint);
-			replayFloor = undefined;
+			readFloor = undefined;
 			await queue.processOne(create(150));
 			const advanced = queue.getProcessedCheckpoint();
-			assert.deepEqual(advanced, { timestamp: "119.999999999", index: 0 });
+			assert.deepEqual(advanced, { timestamp: "150.000000000", index: 0 });
 			await queue.processOne(create(110));
 			assert.deepEqual(queue.getProcessedCheckpoint(), advanced);
 		} finally {

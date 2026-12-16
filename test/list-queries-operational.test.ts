@@ -41,7 +41,7 @@ function transactionRest(withRecord = false) {
 function transaction(id: number): Extract<QueryConfig, { type: "Transactions" }> {
 	return { type: "Transactions", id, title: `Query ${id}`,
 		read: { fetch: { network: "testnet", restProvider: "public", pollIntervalSeconds: 60, nextDelayMs: 0 },
-			pauseAfterConsecutiveFailures: 1, consistency: { finalityLagSeconds: 0, overlapSeconds: 0 } },
+			pauseAfterConsecutiveFailures: 1 },
 		params: { accountId: "0.0.9001", timestamp: "1700000000" },
 		process: { pauseAfterConsecutiveFailures: 1, nextDelayMs: 0 },
 	};

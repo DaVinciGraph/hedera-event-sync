@@ -87,7 +87,6 @@ queries = [{
   params: {
     topics: [transferTopic],
     timestamp: `${Math.floor(Date.now() / 1000)}.000000000`,
-    index: 0,
   },
   read: {
     fetch: { restProvider: "public", network: "testnet" },
@@ -133,7 +132,6 @@ queries = [{
     transactionType: "CRYPTOTRANSFER",
     result: "success",
     timestamp: `${Math.floor(Date.now() / 1000)}.000000000`,
-    index: 0,
   },
   read: {
     fetch: { restProvider: "public", network: "testnet" },
@@ -196,7 +194,6 @@ queries = [{
   params: {
     topics,
     timestamp: `${Math.floor(Date.now() / 1000)}.000000000`,
-    index: 0,
     contractResolver: (address) => ({ address, type: "POSITION", version: 1 }),
   },
   abi: positionAbi,
@@ -226,22 +223,26 @@ For a global stream whose topic can be emitted by unrelated contracts, set `para
 
 Keep the filter read-only and replay-safe. It runs before any accepted process on the page is committed, so it must not write handler state or persist a cursor. Rejected logs advance the in-memory read cursor only after successful preparation of the page; they do not emit a processed checkpoint. A rejected-only tail may be read again after a restart. Callback functions are retained in engine query snapshots, but are not JSON-serializable: reattach the filter when rebuilding query configuration from durable storage.
 
-Topic-filtered requests use windows of at most seven days. The overlap must be shorter than the usable window. This applies to every global query and to single-contract queries with topic filters, not to transactions or unfiltered single-contract queries.
+Topic-filtered requests use windows of at most seven days. This applies to every global query and to single-contract queries with topic filters, not to transactions or unfiltered single-contract queries. Historical windows continue forward without a polling wait until the fixed catch-up target is reached. Each request covers its full window. An internal two-hour empty-window safety margin limits cursor advancement beyond returned records after the window drains. Returned logs advance the cursor immediately, even within those two hours; the margin does not delay their processing or change polling intervals. This policy has no configuration override. See [delivery guarantees](reference.md#delivery-guarantees) for the advancement rule and indexing limitations.
+
+Single-contract queries without topic filters and transaction queries have no upper timestamp bound. They follow the provider's next-page links across cycle budgets and advance their read cursor only to returned records. An empty response leaves the cursor unchanged, so the next record can be discovered directly even after a long gap. The empty-window safety margin does not apply to these open-ended reads.
 
 For the optional `viem` examples, strict NodeNext type checking works with TypeScript 5.9+ and compatible Node declarations. Older compilers can report `TS1479` in `viem`/`ox` declarations; strict ESNext/Bundler checking also works on TypeScript 5.5. The core examples and the engine's public types do not require those helper imports.
 
 ## Starting position
 
-Each query has an exclusive starting cursor: a position already passed, not a record to process again.
+For logs, a timestamp without an index is an inclusive starting boundary. A timestamp with an index is the position of a log already accepted, so reading resumes strictly after that pair.
 
-- Use the current timestamp with `index: 0` for live-only processing.
-- Use an earlier timestamp/index for a historical backfill.
-- Restore both fields of the saved **processed checkpoint** after restart.
-- Omitted timestamp/index default to `"0.000000000"` and `0`; the `params` object is still required.
+Log requests pair `timestamp=gte:T` with `index=gt:I` when an index is present. The index applies only at timestamp `T`; later timestamps still include index zero. Initial and empty-window boundaries omit the index. Routine reads move forward without a replay or overlap scan; retries and restoration from a processed checkpoint can still revisit records.
+
+- Use the current timestamp and omit the log index for live-only processing.
+- Use an earlier timestamp without a log index to include every log at the start of a historical backfill.
+- Restore the saved **processed checkpoint** after restart, preserving an absent index. An explicit index `0` means log zero at that timestamp was already accepted.
+- Omitted timestamps default to `"0.000000000"`. Log indexes stay absent when omitted; transaction indexes still default to `0`. The `params` object is required.
 
 Numeric timestamps must be non-negative safe integers representing whole seconds. Use decimal strings for fractional seconds or exact nanosecond precision.
 
-Use the [checkpoint integration](integrations.md) to resume safely. The ingestion cursor exposed by read hooks is not a substitute for a processed checkpoint.
+Use the [checkpoint integration](integrations.md) to resume safely. The ingestion cursor exposed by read hooks is not a substitute for a processed checkpoint. Existing 2.x applications should follow the [v3 cursor migration](migration-v3.md) before reusing saved log cursors.
 
 ### Starting with a paused query
 

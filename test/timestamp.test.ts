@@ -46,7 +46,7 @@ describe("Hedera timestamp handling", () => {
 		}
 	});
 
-	it("handles huge finite consistency horizons without overflowing Number arithmetic", () => {
+	it("handles huge finite timestamp offsets without overflowing Number arithmetic", () => {
 		assert.equal(subtractHederaTimestampSeconds("10.000000000", Number.MAX_VALUE), "0.000000000");
 		assert.equal(currentHederaTimestamp(Number.MAX_VALUE), "0.000000000");
 	});

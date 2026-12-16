@@ -29,7 +29,7 @@ function fixture(t: TestContext) {
 	} } as unknown as HederaRestClient;
 	let catalog: QueryConfig[] = [{ type: "Transactions", id: 1, title: "Recovery", params: { accountId: "0.0.123", timestamp: "1700000000" },
 		read: { fetch: { network: "testnet", restProvider: "public", pollIntervalSeconds: 1, batchSize: 2 },
-			pauseAfterConsecutiveFailures: 1, consistency: { finalityLagSeconds: 0, overlapSeconds: 0 } },
+			pauseAfterConsecutiveFailures: 1 },
 		process: { pauseAfterConsecutiveFailures: 2, maxQueuedProcesses: 10, holdPeriod: "daily" } }];
 	return { state, advance: () => { now += 3_600_000; }, now: () => now, setCatalog: (next: QueryConfig[]) => { catalog = next; },
 		catalog: () => catalog,

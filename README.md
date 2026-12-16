@@ -6,7 +6,7 @@ Turn Hedera contract events and transactions into application work you can track
 
 Suppose your contract emits a `Transfer` event. Your application needs to save it in a database, update an admin dashboard, and notify an operator if processing keeps failing.
 
-Fetching the event from a Mirror Node is only one part of that job. A running application also needs to keep polling, follow pages, remember progress, handle late-indexed records, retry failed work, and explain what it is doing.
+Fetching the event from a Mirror Node is only one part of that job. A running application also needs to keep polling, follow pages, remember progress, allow for indexing delay, retry failed work, and explain what it is doing.
 
 Hedera Event Sync coordinates that ongoing work. You tell it **what to read**, **how to handle each record**, and **which lifecycle events to observe**.
 
@@ -44,7 +44,7 @@ For contract logs, the reader decodes the event using your ABI and calls the han
 
 Each queued record is a **process**. Executing it creates an **attempt**; a failed execution can create another attempt for that same process. A handler can add **steps** to describe its progress. Those steps are diagnostics, not separately executed tasks.
 
-Queries process their queues independently. Within a query, one handler runs at a time; the reader can continue filling the queue while it runs. See the [ordering and replay guarantees](docs/reference.md#delivery-guarantees) for late-indexed records.
+Queries process their queues independently. Within a query, one handler runs at a time; the reader can continue filling the queue while it runs. See the [delivery guarantees](docs/reference.md#delivery-guarantees) for cursor progress and Mirror Node indexing limits.
 
 ### What stays in your application
 
@@ -140,7 +140,6 @@ const queries = [{
   params: {
     topics: [transferTopic],
     timestamp: `${Math.floor(Date.now() / 1000)}.000000000`,
-    index: 0,
   },
   read: {
     fetch: { restProvider: "public", network: "testnet" },
@@ -159,9 +158,11 @@ Run it, replacing `0.0.123` with your contract ID:
 node sync.mjs 0.0.123
 ```
 
-You will see read-cycle messages even when no matching transfers are available. This query starts **from now**, not from the beginning of history. The default reader stays 15 seconds behind the local clock and polls about every 30 seconds, with startup delay and jitter, so immediate event output is not expected.
+You will see read-cycle messages even when no matching transfers are available. This query starts **from now**, not from the beginning of history. The reader requests the full current window and processes returned records immediately. After draining the window, an internal two-hour empty-window safety margin limits cursor advancement beyond returned records. This does not delay processing or add polling cycles. Pending pages and historical windows continue without a polling wait; after catch-up, polling runs about every 30 seconds, with startup delay and jitter. Mirror Node indexing also affects when records appear.
 
-Version 2 uses one required `querySource` callback and explicit `start()`. The callback above returns a static array; it can also load a complete catalog from a database or file. `create()` intentionally reuses one process-local singleton by default; later calls do not replace its configuration. See the [v2 migration guide](docs/migration-v2.md) when upgrading from 1.x.
+These bounded windows apply to topic-filtered log queries. Single-contract queries without topics and transaction queries use open-ended requests: their read cursor advances only to returned records, stays unchanged on empty responses, and does not use the empty-window safety margin.
+
+The engine uses one required `querySource` callback and explicit `start()`. The callback above returns a static array; it can also load a complete catalog from a database or file. `create()` intentionally reuses one process-local singleton by default; later calls do not replace its configuration. When upgrading, follow the [v3 migration guide](docs/migration-v3.md); applications still on 1.x also need the [v2 migration guide](docs/migration-v2.md).
 
 Next, replace the printing handler with your application logic. For typed handlers, other event ABIs, topic filters, and transaction queries, follow [Queries and handlers](docs/queries.md).
 
@@ -182,7 +183,7 @@ The important distinction is **work that must succeed for a record to be process
 
 ### Database writes belong in handlers when they are the work
 
-Return or await your database operation from `handle()`. If it throws, the attempt fails and the engine retries according to the query's policy. Keep `normalize()` focused on preparing data: it runs during reading and can run again during overlap replay.
+Return or await your database operation from `handle()`. If it throws, the attempt fails and the engine retries according to the query's policy. Keep `normalize()` focused on preparing data: it runs during reading and can run again when a page retries or a query restarts.
 
 Make writes idempotent. For example, a transfer table can have a unique key using the network, consensus timestamp, and log index. Reprocessing the same record then does not insert another transfer. Your application can use its existing database driver or ORM; Event Sync does not choose one.
 
@@ -249,15 +250,15 @@ See the [integration guide](docs/integrations.md) for the UI event mapping and [
 
 ## Backfill and resume after a restart
 
-Choose an initial `params.timestamp` and `params.index` for each query:
+Choose an initial `params.timestamp` and, when resuming after a known log, `params.index`:
 
 - **Live-only:** start at the current timestamp, as in the example.
-- **Historical:** start at an earlier cursor. Omitted fields default to timestamp zero and index zero, which starts a backfill.
-- **Restart:** restore both fields from your saved processed checkpoint.
+- **Historical:** start at an earlier cursor. Omitted timestamps default to zero. For logs, an omitted index includes every log at that timestamp, including index zero.
+- **Restart:** restore the timestamp and optional index from your saved processed checkpoint without defaulting a missing log index to zero.
 
 The engine's queue, history, and checkpoints live in memory. To resume after a restart, your application returns configurations restored from saved checkpoints in `querySource`, registers its handlers and hooks, and calls `start()`.
 
-Persist `onProcessedCheckpoint` or `getProcessedCheckpoint(id)`—**not the read cursor**. Reading can be ahead of handlers. A processed checkpoint also deliberately retains an overlap horizon for late-indexed records, so it may stay unchanged across several successful events.
+Persist `onProcessedCheckpoint` or `getProcessedCheckpoint(id)`—**not the read cursor**. Reading can be ahead of handlers. A processed checkpoint advances from successfully handled records and remains behind older unfinished work; empty read windows do not create new processing progress.
 
 The [checkpoint recipe](docs/integrations.md) shows saving and loading both fields in PostgreSQL. A checkpoint belongs to the same logical query and network; it is not interchangeable between mainnet and testnet. Restart replay is expected, which is why handlers need idempotent side effects.
 
@@ -275,7 +276,7 @@ await sync.reloadQueries();     // Call querySource again, validate, then rebuil
 console.log(sync.getLifecycleState());
 ```
 
-`scope` accepts `"read"`, `"process"`, or `"both"` and defaults to `"both"`; `timeoutMs` is optional. Processing-only pause leaves readers running until queue capacity applies backpressure. Each global hold is independent: after `pauseAll()`, `resumeAll({ scope: "read" })` releases reading while processing stays held. Independent manual/failure pauses survive every global resume and replacement.
+`scope` accepts `"read"`, `"process"`, or `"both"` and defaults to `"both"`; `timeoutMs` is optional. Processing-only pause leaves readers running until queue capacity applies backpressure. Each global hold is independent: after `pauseAll()`, `resumeAll({ scope: "read" })` releases reading while processing stays held. Global resume does not release per-query manual or failure-threshold pauses. See [error recovery](docs/reference.md#error-channels-and-recovery) for replacement after a terminal failure.
 
 Successful restart/reload preserves both global hold choices, including for newly loaded queries. Inspect `globalReadPaused` and `globalProcessPaused` separately; `globalPaused` is true only when **both** sides are held. `maintenanceHeld` identifies a hold used for lifecycle coordination or recovery. Reload obtains the complete desired catalog: omitted IDs are removed, new IDs are added, and returning `[]` deliberately removes all queries. A failed loader or invalid catalog leaves existing queries usable. IDs represent stable logical sources; use a new ID when changing the network or source selection.
 
@@ -289,7 +290,8 @@ For durable consumers, supply `beforeReplace` to save final processed checkpoint
 | Use a private mirror, credentials, or another network | [Provider configuration](docs/queries.md#providers-and-networks) |
 | Persist business data and checkpoints, send email, or drive a dashboard | [Application integrations](docs/integrations.md) |
 | Tune polling, capacity, retention, and failure behavior | [Configuration reference](docs/reference.md#configuration-reference) |
-| Upgrade from 1.x | [v2 migration guide](docs/migration-v2.md) |
+| Upgrade from 2.x | [v3 migration guide](docs/migration-v3.md) |
+| Upgrade from 1.x | [v2 migration guide](docs/migration-v2.md), then [v3 migration guide](docs/migration-v3.md) |
 | Coordinate an instance or load from a file/database | [Lifecycle coordination](docs/lifecycle.md) |
 | Pause, resume, inspect, replace, or shut down queries | [Runtime management](docs/reference.md#runtime-management) |
 | Understand replay, hook ordering, and lifecycle restrictions | [Guarantees and lifecycle reference](docs/reference.md) |

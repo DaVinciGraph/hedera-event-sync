@@ -13,7 +13,6 @@ function query(until: (cursor: Readonly<Cursor>) => boolean): Extract<RuntimeQue
 		title: "read transition test",
 		read: {
 			fetch: { network: "testnet", restProvider: "public", pollIntervalSeconds: 1, batchSize: 1, maxPagesPerCycle: 1, nextDelayMs: 0 },
-			consistency: { finalityLagSeconds: 0, overlapSeconds: 0 },
 			pauseAfterConsecutiveFailures: 1,
 			until,
 			status: { name: "RUNNING" },
@@ -42,9 +41,9 @@ class YieldingReadJob extends ReadJob {
 	}
 }
 
-type ReadStep = { readFailure?: boolean; replayPending?: boolean; untilFailure?: boolean };
+type ReadStep = { readFailure?: boolean; readPending?: boolean; untilFailure?: boolean };
 
-class ScriptedReplayReadJob extends YieldingReadJob {
+class ScriptedForwardReadJob extends YieldingReadJob {
 	steps: ReadStep[] = [];
 	currentStep?: ReadStep;
 	private nextStep = 0;
@@ -59,8 +58,8 @@ class ScriptedReplayReadJob extends YieldingReadJob {
 		return [];
 	}
 
-	getReplayFloor(): string | undefined {
-		return this.currentStep?.replayPending ? "1.000000000" : undefined;
+	getReadFloor(): string | undefined {
+		return this.currentStep?.readPending ? "1.000000000" : undefined;
 	}
 }
 
@@ -72,6 +71,110 @@ async function waitUntil(predicate: () => boolean): Promise<void> {
 	throw new Error("Condition was not reached");
 }
 
+type CatchUpStep = { pending: boolean; unfinishedWindow?: boolean; fail?: boolean };
+
+class ScheduledReadJob extends ReadJob {
+	steps: CatchUpStep[] = [];
+	cycles = 0;
+	waits: Array<{ afterCycle: number; ms: number }> = [];
+	onCycle?: () => void;
+	onWait?: (ms: number) => void;
+
+	protected async cycle(): Promise<SyncReadItem[]> {
+		const step = this.steps[this.cycles++];
+		assert.ok(step, "the reader must poll after completing its fixed catch-up pass");
+		this.onCycle?.();
+		if (step.fail) throw new Error("temporary read failure");
+		return [];
+	}
+
+	getReadFloor(): string | undefined {
+		return this.steps[this.cycles - 1]?.unfinishedWindow ? this.getCursor().timestamp : undefined;
+	}
+
+	hasPendingWork(): boolean {
+		return this.steps[this.cycles - 1]?.pending ?? false;
+	}
+
+	protected async waitWithAbort(ms: number): Promise<void> {
+		if (this.cycles === 0) return; // Ignore startup jitter without sleeping.
+		this.waits.push({ afterCycle: this.cycles, ms });
+		this.onWait?.(ms);
+		if (this.cycles >= this.steps.length) this.abort("test pass complete");
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	}
+}
+
+describe("ReadJob catch-up scheduling", () => {
+	for (const intervalSeconds of [20, 300]) {
+		it(`continues capped windows and pages before the configured ${intervalSeconds}s poll`, async () => {
+			const config = query(() => false);
+			config.read.fetch.pollIntervalSeconds = intervalSeconds;
+			const job = new ScheduledReadJob(config, () => 0, 10, {});
+			job.steps = [
+				{ pending: true, unfinishedWindow: true },
+				{ pending: true },
+				{ pending: false },
+			];
+			await job.runForever();
+			assert.equal(job.cycles, 3);
+			assert.deepEqual(job.waits.slice(0, 2), [{ afterCycle: 1, ms: 1 }, { afterCycle: 2, ms: 1 }]);
+			assert.equal(job.waits.length, 3);
+			assert.ok(job.waits[2]!.ms >= intervalSeconds * 900 && job.waits[2]!.ms <= intervalSeconds * 1100);
+			assert.deepEqual(job.getCursor(), { timestamp: "1.000000000", index: 0 }, "a completed pass polls even when its cursor has not reached wall clock time");
+		});
+	}
+
+	it("waits after a failed continuation instead of creating an immediate retry loop", async () => {
+		const config = query(() => false);
+		config.read.fetch.pollIntervalSeconds = 20;
+		config.read.pauseAfterConsecutiveFailures = 3;
+		const job = new ScheduledReadJob(config, () => 0, 10, {});
+		job.steps = [{ pending: true, unfinishedWindow: true, fail: true }, { pending: false }];
+		await job.runForever();
+		assert.equal(job.cycles, 2);
+		assert.ok(job.waits[0]!.ms >= 18_000 && job.waits[0]!.ms <= 22_000);
+	});
+
+	it("waits after a failed until predicate even when historical windows remain", async () => {
+		let calls = 0;
+		const config = query(() => { if (++calls === 1) throw new Error("predicate failed"); return false; });
+		config.read.fetch.pollIntervalSeconds = 20;
+		config.read.pauseAfterConsecutiveFailures = 3;
+		const job = new ScheduledReadJob(config, () => 0, 10, {});
+		job.steps = [{ pending: true }, { pending: false }];
+		await job.runForever();
+		assert.equal(calls, 2);
+		assert.ok(job.waits[0]!.ms >= 18_000 && job.waits[0]!.ms <= 22_000);
+	});
+
+	it("rechecks backpressure between continuations before fetching the next page", async () => {
+		let queueSize = 0;
+		const job = new ScheduledReadJob(query(() => false), () => queueSize, 1, {});
+		job.steps = [{ pending: true, unfinishedWindow: true }, { pending: false }];
+		job.onCycle = () => { if (job.cycles === 1) queueSize = 1; };
+		job.onWait = (ms) => {
+			if (ms === 250) {
+				assert.equal(job.cycles, 1);
+				assert.equal(job.getStatus().name, "PAUSING");
+				queueSize = 0;
+			}
+		};
+		await job.runForever();
+		assert.deepEqual(job.waits.slice(0, 2), [{ afterCycle: 1, ms: 1 }, { afterCycle: 1, ms: 250 }]);
+		assert.equal(job.cycles, 2);
+	});
+
+	it("defers until through unfinished pages and evaluates it after the window drains", async () => {
+		const checkedCycles: number[] = [];
+		let job!: ScheduledReadJob;
+		job = new ScheduledReadJob(query(() => { checkedCycles.push(job.cycles); return false; }), () => 0, 10, {});
+		job.steps = [{ pending: true, unfinishedWindow: true }, { pending: true, unfinishedWindow: true }, { pending: false }];
+		await job.runForever();
+		assert.deepEqual(checkedCycles, [3]);
+	});
+});
+
 function abortNamedError(message: string): Error {
 	const error = new Error(message);
 	error.name = "AbortError";
@@ -82,14 +185,14 @@ async function runFailureSequence(steps: ReadStep[], threshold = 2) {
 	const failureCounts: number[] = [];
 	const thresholdCounts: number[] = [];
 	let predicateCalls = 0;
-	let job!: ScriptedReplayReadJob;
+	let job!: ScriptedForwardReadJob;
 	const config = query(() => {
 		predicateCalls++;
 		if (job.currentStep?.untilFailure) throw new Error("predicate failed");
 		return false;
 	});
 	config.read.pauseAfterConsecutiveFailures = threshold;
-	job = new ScriptedReplayReadJob(config, () => 0, 10, {
+	job = new ScriptedForwardReadJob(config, () => 0, 10, {
 		onReadFailure(_query, _error, count) { failureCounts.push(count); },
 		onReadConsecutiveFailuresReached(_query, count) { thresholdCounts.push(count); },
 	});
@@ -217,7 +320,7 @@ describe("ReadJob lifecycle transitions", () => {
 	it("clears a read-failure streak when a successful read defers until", async () => {
 		const result = await runFailureSequence([
 			{ readFailure: true },
-			{ replayPending: true },
+			{ readPending: true },
 			{ readFailure: true },
 		]);
 
@@ -230,7 +333,7 @@ describe("ReadJob lifecycle transitions", () => {
 	it("starts a new predicate-failure streak after a successful deferred read clears a read failure", async () => {
 		const result = await runFailureSequence([
 			{ readFailure: true },
-			{ replayPending: true },
+			{ readPending: true },
 			{ untilFailure: true },
 		]);
 
@@ -243,8 +346,8 @@ describe("ReadJob lifecycle transitions", () => {
 	it("preserves a predicate-failure streak across multiple successful deferred reads", async () => {
 		const result = await runFailureSequence([
 			{ untilFailure: true },
-			{ replayPending: true },
-			{ replayPending: true },
+			{ readPending: true },
+			{ readPending: true },
 			{ untilFailure: true },
 		]);
 
@@ -259,7 +362,7 @@ describe("ReadJob lifecycle transitions", () => {
 			const result = await runFailureSequence([
 				{ [firstFailure]: true },
 				{},
-				{ replayPending: true },
+				{ readPending: true },
 				{ untilFailure: true },
 			]);
 
@@ -283,17 +386,17 @@ describe("ReadJob lifecycle transitions", () => {
 	}
 
 	for (const firstFailure of ["readFailure", "untilFailure"] as const) {
-		it(`clears a ${firstFailure} streak on explicit resume before replay defers until`, async () => {
+		it(`clears a ${firstFailure} streak on explicit resume before unfinished reading defers until`, async () => {
 			const failureCounts: number[] = [];
-			let job!: ScriptedReplayReadJob;
+			let job!: ScriptedForwardReadJob;
 			const config = query(() => {
 				if (job.currentStep?.untilFailure) throw new Error("predicate failed");
 				return false;
 			});
-			job = new ScriptedReplayReadJob(config, () => 0, 10, {
+			job = new ScriptedForwardReadJob(config, () => 0, 10, {
 				onReadFailure(_query, _error, count) { failureCounts.push(count); },
 			});
-			job.steps = [{ [firstFailure]: true }, { replayPending: true }, { untilFailure: true }];
+			job.steps = [{ [firstFailure]: true }, { readPending: true }, { untilFailure: true }];
 			const loop = job.runForever();
 			try {
 				await waitUntil(() => job.getStatus().name === "PAUSED");

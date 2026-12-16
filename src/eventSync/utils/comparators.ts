@@ -4,8 +4,11 @@ import { compareHederaTimestamps } from "./timestamp";
 export function compareCursor(a: Cursor, b: Cursor): number {
 	const timestampComparison = compareHederaTimestamps(a.timestamp, b.timestamp);
 	if (timestampComparison !== 0) return timestampComparison;
-	if (a.index < b.index) return -1;
-	if (a.index > b.index) return 1;
+	// A timestamp-only boundary precedes every actual log at that timestamp.
+	const aIndex = a.index ?? -1;
+	const bIndex = b.index ?? -1;
+	if (aIndex < bIndex) return -1;
+	if (aIndex > bIndex) return 1;
 	return 0;
 }
 
